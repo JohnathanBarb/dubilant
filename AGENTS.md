@@ -1,22 +1,22 @@
 # AGENTS.md
 
-# universal-dl — Agent Guidelines
+# dubilant — Agent Guidelines
 
 ## 1. Mandatory Reading
 
 Before performing any task, agents MUST read:
 
-1. `ARCHITECTURE.md`
+1. `specs/ARCHITECTURE.md`
 2. `PLAN.md`
 3. Relevant specifications under `specs/features/`
 4. Relevant ADRs under `specs/decisions/`
 
-These documents are the source of truth.
+`specs/ARCHITECTURE.md` is the canonical architecture document. Relevant specifications and accepted ADRs are also sources of truth.
 
 ## 2. General Rules
 
 - Follow approved specifications.
-- Respect architectural boundaries.
+- Respect the architectural boundaries in `specs/ARCHITECTURE.md`.
 - Prefer simple solutions.
 - Avoid unnecessary abstractions.
 - Do not implement undocumented features.
@@ -63,6 +63,8 @@ After implementation:
 4. Review architectural boundaries.
 5. Update PLAN.md when progress changes.
 6. Report completed work and unresolved issues.
+
+- Commit changes after QA and code review validate them; report the commit hash and keep unrelated or unvalidated changes out of the commit.
 
 ## 6. Testing
 

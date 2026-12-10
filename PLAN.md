@@ -2,7 +2,7 @@
 
 **Version:** 0.1.0  
 **Status:** In Progress  
-**Current phase:** Phase 01 — Project Bootstrap
+**Current phase:** Phase 02 — Domain Foundation
 
 ## 1. Objective
 
@@ -14,7 +14,7 @@ This plan tracks implementation progress. Product requirements are defined in `s
 
 - Implement one phase at a time.
 - Follow approved feature specifications.
-- Respect `ARCHITECTURE.md`.
+- Respect `specs/ARCHITECTURE.md`.
 - Keep tasks small and independently testable.
 - Do not implement unapproved features.
 - Update task status after verification.
@@ -24,7 +24,7 @@ This plan tracks implementation progress. Product requirements are defined in `s
 
 | Phase | Description | Status |
 |---|---|---|
-| 01 | Project Bootstrap | In Progress |
+| 01 | Project Bootstrap | Complete |
 | 02 | Domain Foundation | Pending |
 | 03 | Application Layer | Pending |
 | 04 | yt-dlp Integration | Pending |
@@ -42,18 +42,18 @@ Objective: Establish the project and development environment.
 
 Tasks:
 
-- [ ] Initialize project with uv.
-- [ ] Configure Python version.
-- [ ] Configure pyproject.toml.
-- [ ] Configure Ruff.
-- [ ] Configure Pyrefly.
-- [ ] Configure pytest.
-- [ ] Add Typer and Pydantic.
-- [ ] Add yt-dlp dependency.
-- [ ] Create source directory structure.
-- [ ] Create AGENTS.md.
-- [ ] Create README.md.
-- [ ] Verify development commands.
+- [x] Initialize project with uv.
+- [x] Configure Python version (3.13+).
+- [x] Configure pyproject.toml.
+- [x] Configure Ruff.
+- [x] Configure Pyrefly.
+- [x] Configure pytest.
+- [x] Add Typer and Pydantic.
+- [x] Add yt-dlp dependency.
+- [x] Create the minimal source package and CLI entry point.
+- [x] Update AGENTS.md.
+- [x] Update README.md.
+- [x] Verify development commands.
 
 Acceptance criteria:
 
@@ -248,11 +248,11 @@ Each feature requires an approved specification before implementation.
 
 ## 6. Current Focus
 
-Current phase: Phase 01 — Project Bootstrap.
+Current phase: Phase 02 — Domain Foundation.
 
-Current task: Initialize repository and configure development tools.
+Current task: Define domain concepts only after the relevant feature specification is approved.
 
-Blockers: None.
+Blockers: F001 remains Draft; product implementation is not authorized yet.
 
 ## 7. Completion Criteria
 

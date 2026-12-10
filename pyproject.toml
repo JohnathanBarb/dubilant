@@ -1,0 +1,47 @@
+[project]
+name = "dubilant"
+version = "0.1.0"
+description = "CLI for downloading authorized video content"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "pydantic>=2.10,<3",
+    "typer>=0.15,<1",
+    "yt-dlp>=2025.1.15",
+]
+
+[project.scripts]
+dubilant = "dubilant.presentation.cli:app"
+
+[dependency-groups]
+dev = [
+    "pyrefly>=0.25",
+    "pytest>=8.3",
+    "ruff>=0.11",
+]
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dubilant"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.pyrefly]
+project-includes = ["src"]
+python-version = "3.13"
