@@ -44,6 +44,7 @@ dev = [
     { name = "pyrefly" },
     { name = "pytest" },
     { name = "ruff" },
+    { name = "types-yt-dlp" },
 ]
 
 [package.metadata]
@@ -58,6 +59,7 @@ dev = [
     { name = "pyrefly", specifier = ">=0.25" },
     { name = "pytest", specifier = ">=8.3" },
     { name = "ruff", specifier = ">=0.11" },
+    { name = "types-yt-dlp", specifier = ">=2026.8.19.20261204" },
 ]
 
 [[package]]
@@ -319,6 +321,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/f4/8f/4583099c74623e04610d9df01ff58a9217935e88fdbd4b14167ebe99c134/typer-0.29.3.tar.gz", hash = "sha256:8189a53bb9684dc551e0b61e71904b323214884f2eb14bfe71aa859ae980d10a", size = 205982, upload-time = "2026-11-26T08:20:50.693Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d9/43/a3e7ce867dc4fa852f4223ada99d29bc9ba5faf32496b63ec587cd10a0d7/typer-0.29.3-py3-none-any.whl", hash = "sha256:1fd37275046faecc86caa2e0e313978c10db71533fc0fe1a48f4e03a60efc23c", size = 121082, upload-time = "2026-11-26T08:20:49.527Z" },
+]
+
+[[package]]
+name = "types-yt-dlp"
+version = "2026.8.19.20261204"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/17/c7/4957cb3696c9946167efe75207aab84368baf1a63e62c728d6d540228eae/types_yt_dlp-2026.8.19.20261204.tar.gz", hash = "sha256:99211513fee26135374840952ac55475034eb6475e03fcc9bffc856445ee66e6", size = 42777, upload-time = "2026-12-04T02:37:48.719Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/53/6a/633da352f7852ffb576fda7a8cdb29f7eecccd47e776bc6b85155a76c651/types_yt_dlp-2026.8.19.20261204-py3-none-any.whl", hash = "sha256:c58ca5af3ddae083c290480489bf46912cee46de562718863a5f1e56540b84e5", size = 55388, upload-time = "2026-12-04T02:37:47.573Z" },
 ]
 
 [[package]]

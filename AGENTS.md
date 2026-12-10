@@ -22,6 +22,7 @@ Before performing any task, agents MUST read:
 - Do not implement undocumented features.
 - Do not modify unrelated modules.
 - Do not introduce dependencies without justification.
+- Before adding local type stubs, check for maintained public stub packages and prefer one compatible with the locked runtime dependency; use local stubs only when no suitable package exists.
 - Do not silently change existing behavior.
 
 ## 3. Technology Rules
