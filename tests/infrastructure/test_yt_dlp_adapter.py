@@ -24,6 +24,10 @@ class FakeEngine:
         self.params = options
         self.format_selector: object = options.get("format", "best")
         self.output_path = output_path
+        self.extract_info_calls: list[tuple[str, bool]] = []
+        self.download_urls: list[str] = []
+        self.download_error: DownloadError | None = None
+        self.process_calls: list[bool] = []
         self.info: dict[str, object] = {
             "title": "A sample video",
             "id": "abc123",
@@ -61,6 +65,7 @@ class FakeEngine:
         return False
 
     def extract_info(self, url: str, download: bool = True) -> dict[str, object] | None:
+        self.extract_info_calls.append((url, download))
         return self.info
 
     def process_ie_result(
@@ -69,19 +74,35 @@ class FakeEngine:
         download: bool = True,
         extra_info: dict[str, object] | None = None,
     ) -> dict[str, object] | None:
-        self.process_called = download
+        self.process_calls.append(download)
         if download:
-            output_path = self.output_path
-            postprocessors = self.params.get("postprocessors")
-            if isinstance(postprocessors, list) and postprocessors:
-                postprocessor = postprocessors[0]
-                if isinstance(postprocessor, dict):
-                    audio_format = postprocessor.get("preferredcodec")
-                    if isinstance(audio_format, str):
-                        output_path = output_path.with_suffix(f".{audio_format}")
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_bytes(b"media")
+            raise DownloadError("HTTP Error 403: Forbidden (expired extracted stream URL)")
         return ie_result
+
+    def download(self, url_list: list[str]) -> int:
+        self.download_urls = url_list
+        if self.download_error is not None:
+            raise self.download_error
+        self._emit_progress()
+        output_path = self.output_path
+        postprocessors = self.params.get("postprocessors")
+        if isinstance(postprocessors, list) and postprocessors:
+            postprocessor = postprocessors[0]
+            if isinstance(postprocessor, dict):
+                audio_format = postprocessor.get("preferredcodec")
+                if isinstance(audio_format, str):
+                    output_path = output_path.with_suffix(f".{audio_format}")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"media")
+        return 0
+
+    def _emit_progress(self) -> None:
+        hooks = self.params.get("progress_hooks")
+        if not isinstance(hooks, list):
+            return
+        for hook in hooks:
+            if callable(hook):
+                hook({"status": "downloading", "downloaded_bytes": 1, "total_bytes": 1})
 
     def prepare_filename(self, info_dict: dict[str, object]) -> str:
         return str(self.output_path)
@@ -90,9 +111,15 @@ class FakeEngine:
         return format_spec
 
 
-def make_factory(path: Path, captured: list[FakeEngine]):
+def make_factory(
+    path: Path,
+    captured: list[FakeEngine],
+    download_error: DownloadError | None = None,
+):
     def factory(options: dict[str, object]) -> FakeEngine:
         engine = FakeEngine(options, path)
+        if "format" in options:
+            engine.download_error = download_error
         captured.append(engine)
         return engine
 
@@ -131,8 +158,32 @@ def test_download_uses_no_overwrite_and_returns_created_file(
 
     assert result.path == output_path.resolve()
     assert result.path.read_bytes() == b"media"
-    assert engines[0].params["nooverwrites"] is True
-    assert engines[0].params["format"] == "bestvideo[height=720]+bestaudio/best[height=720]"
+    assert engines[0].extract_info_calls == [("https://youtu.be/example", False)]
+    assert engines[1].params["nooverwrites"] is True
+    assert engines[1].params["format"] == "bestvideo[height=720]+bestaudio/best[height=720]"
+    assert engines[1].download_urls == ["https://youtu.be/example"]
+    assert engines[0].process_calls == []
+    assert engines[1].process_calls == []
+
+
+def test_download_uses_public_download_api_instead_of_reusing_extracted_result(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(yt_dlp_adapter, "find_ffmpeg", lambda: Path("/usr/bin/ffmpeg"))
+    output_path = tmp_path / "out" / "sample.mp4"
+    engines: list[FakeEngine] = []
+    downloader = YtDlpVideoDownloader(make_factory(output_path, engines))
+
+    result = downloader.download(
+        DownloadRequest("https://youtu.be/example", output_dir=tmp_path / "out", quality="720p")
+    )
+
+    assert result.path == output_path.resolve()
+    assert engines[0].extract_info_calls == [("https://youtu.be/example", False)]
+    assert engines[1].download_urls == ["https://youtu.be/example"]
+    assert engines[0].process_calls == []
+    assert engines[1].process_calls == []
 
 
 def test_download_refuses_existing_output_without_touching_it(
@@ -152,7 +203,8 @@ def test_download_refuses_existing_output_without_touching_it(
         )
 
     assert output_path.read_bytes() == b"keep"
-    assert not engines[0].process_called
+    assert len(engines) == 1
+    assert engines[0].download_urls == []
 
 
 def test_quality_must_be_available_exactly(
@@ -221,7 +273,7 @@ def test_audio_only_converts_to_requested_format(
 
     assert result.path == output_path.with_suffix(".mp3")
     assert result.path.is_file()
-    assert engines[0].params["postprocessors"] == [
+    assert engines[1].params["postprocessors"] == [
         {"key": "FFmpegExtractAudio", "preferredcodec": "mp3"}
     ]
 
@@ -282,6 +334,58 @@ def test_authentication_error_is_translated_without_engine_text() -> None:
         )
 
 
+def test_download_http_403_before_transfer_is_reported_without_raw_url(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(yt_dlp_adapter, "find_ffmpeg", lambda: Path("/usr/bin/ffmpeg"))
+    signed_url = "https://cdn.example/video?token=private-value"
+    engines: list[FakeEngine] = []
+    downloader = YtDlpVideoDownloader(
+        make_factory(
+            tmp_path / "sample.mp4",
+            engines,
+            DownloadError(f"HTTP Error 403: Forbidden for {signed_url}"),
+        )
+    )
+    progress_updates: list[DownloadProgress] = []
+
+    with pytest.raises(DownloadFailed) as error:
+        downloader.download(
+            DownloadRequest("https://youtu.be/example", output_dir=tmp_path),
+            progress_updates.append,
+        )
+
+    message = str(error.value)
+    assert "HTTP 403 Forbidden" in message
+    assert "upstream media server" in message
+    assert "during the download operation" in message
+    assert "serving the media stream" not in message
+    assert "will not retry or bypass" in message
+    assert "private-value" not in message
+    assert progress_updates == []
+    assert len(engines) == 2
+    assert engines[1].download_urls == ["https://youtu.be/example"]
+
+
+def test_other_stream_http_status_is_distinguished_from_403(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(yt_dlp_adapter, "find_ffmpeg", lambda: Path("/usr/bin/ffmpeg"))
+    engines: list[FakeEngine] = []
+    downloader = YtDlpVideoDownloader(
+        make_factory(
+            tmp_path / "sample.mp4", engines, DownloadError("HTTP Error 500: Server Error")
+        )
+    )
+
+    with pytest.raises(DownloadFailed, match="HTTP 500") as error:
+        downloader.download(DownloadRequest("https://youtu.be/example", output_dir=tmp_path))
+
+    assert "HTTP 403" not in str(error.value)
+
+
 def test_disk_full_error_is_reported_as_output_failure() -> None:
     with pytest.raises(OutputDirectoryError, match="disk is full"):
         YtDlpVideoDownloader._raise_engine_error(
@@ -292,12 +396,10 @@ def test_disk_full_error_is_reported_as_output_failure() -> None:
 
 def test_engine_output_path_cannot_escape_selected_directory(tmp_path: Path) -> None:
     engine = FakeEngine({}, tmp_path / "outside.mp4")
-    request = DownloadRequest("https://youtu.be/example", output_dir=tmp_path / "inside")
 
     with pytest.raises(DownloadFailed, match="outside the selected directory"):
-        YtDlpVideoDownloader._expected_output_path(
+        YtDlpVideoDownloader._expected_output_stem(
             engine,
             engine.info,
             tmp_path / "inside",
-            request,
         )

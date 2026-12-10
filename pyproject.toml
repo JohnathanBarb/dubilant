@@ -44,4 +44,5 @@ indent-style = "space"
 
 [tool.pyrefly]
 project-includes = ["src"]
+search-path = ["typings"]
 python-version = "3.13"

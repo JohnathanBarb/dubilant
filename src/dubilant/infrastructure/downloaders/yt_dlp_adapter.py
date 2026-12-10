@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from os import W_OK, access
 from pathlib import Path
@@ -30,12 +31,11 @@ from dubilant.domain.models import (
 from dubilant.domain.platforms import validate_media_url
 from dubilant.infrastructure.media.ffmpeg import find_ffmpeg
 
+_HTTP_ERROR_PATTERN = re.compile(r"\bHTTP Error\s+(\d{3})\b", re.IGNORECASE)
+
 
 class _YtDlpClient(Protocol):
     """Small typed surface of the engine used by this adapter."""
-
-    params: dict[str, object]
-    format_selector: object
 
     def __enter__(self) -> _YtDlpClient: ...
 
@@ -43,16 +43,9 @@ class _YtDlpClient(Protocol):
 
     def extract_info(self, url: str, download: bool = True) -> dict[str, object] | None: ...
 
-    def process_ie_result(
-        self,
-        ie_result: dict[str, object],
-        download: bool = True,
-        extra_info: dict[str, object] | None = None,
-    ) -> dict[str, object] | None: ...
+    def download(self, url_list: list[str]) -> int: ...
 
     def prepare_filename(self, info_dict: dict[str, object]) -> str: ...
-
-    def build_format_selector(self, format_spec: str) -> object: ...
 
 
 _EngineFactory = Callable[[dict[str, object]], _YtDlpClient]
@@ -104,37 +97,65 @@ class YtDlpVideoDownloader:
                 }
             ]
         if progress is not None:
-            options["progress_hooks"] = [self._progress_hook(progress)]
+            user_progress_hook = self._progress_hook(progress)
+        else:
+            user_progress_hook = None
 
+        transfer_started = False
+
+        def report_progress(data: dict[str, object]) -> None:
+            nonlocal transfer_started
+            if data.get("status") in {"downloading", "finished"}:
+                transfer_started = True
+            if user_progress_hook is not None:
+                user_progress_hook(data)
+
+        is_stream_download = False
         try:
-            with self._engine_factory(options) as engine:
-                info = engine.extract_info(media_url, download=False)
+            with self._engine_factory(self._base_options(output_dir)) as metadata_engine:
+                info = metadata_engine.extract_info(media_url, download=False)
                 if info is None:
                     raise MediaUnavailable("No media information was returned for this URL.")
 
                 selector = self._format_selector(request, info)
-                engine.params["format"] = selector
-                engine.format_selector = engine.build_format_selector(selector)
-                selected_info = engine.process_ie_result(info, download=False)
-                if selected_info is None:
-                    raise MediaUnavailable("No media information was returned for this URL.")
-                output_path = self._expected_output_path(engine, selected_info, output_dir, request)
-                if output_path.exists():
+                output_stem = self._expected_output_stem(metadata_engine, info, output_dir)
+                existing_files = self._matching_output_files(output_dir, output_stem)
+                if existing_files:
                     raise OutputAlreadyExists(
-                        f"The output file already exists and was left unchanged: {output_path}"
+                        "The output file already exists and was left unchanged: "
+                        f"{existing_files[0]}"
                     )
 
-                engine.process_ie_result(selected_info, download=True)
+            options["format"] = selector
+            options["progress_hooks"] = [report_progress]
+            with self._engine_factory(options) as download_engine:
+                is_stream_download = True
+                return_code = download_engine.download([media_url])
+            if return_code != 0:
+                raise DownloadFailed(f"The downloader returned a non-zero status ({return_code}).")
         except DownloadError as error:
-            self._raise_engine_error(error, downloading=True)
+            self._raise_engine_error(error, downloading=is_stream_download)
         except OSError as error:
             raise OutputDirectoryError(
                 f"Could not write to the output directory: {error}"
             ) from error
 
-        if not output_path.is_file():
+        output_files = self._matching_output_files(output_dir, output_stem)
+        if not transfer_started and output_files:
+            raise OutputAlreadyExists(
+                f"The output file already exists and was left unchanged: {output_files[0]}"
+            )
+        if not output_files:
             raise DownloadFailed("The engine completed without creating the expected output file.")
-        return DownloadResult(path=output_path)
+        if request.audio_only:
+            output_files = [
+                path
+                for path in output_files
+                if path.suffix.lower() == f".{request.audio_format.lower()}"
+            ]
+        if len(output_files) != 1:
+            raise DownloadFailed("The engine did not produce one unambiguous output file.")
+        return DownloadResult(path=output_files[0])
 
     @staticmethod
     def _base_options(output_dir: Path | None = None) -> dict[str, object]:
@@ -167,11 +188,10 @@ class YtDlpVideoDownloader:
         return output_dir
 
     @staticmethod
-    def _expected_output_path(
+    def _expected_output_stem(
         engine: _YtDlpClient,
         info: dict[str, object],
         output_dir: Path,
-        request: DownloadRequest,
     ) -> Path:
         prepared = Path(engine.prepare_filename(info))
         if not prepared.is_absolute():
@@ -179,9 +199,21 @@ class YtDlpVideoDownloader:
         output_path = prepared.resolve()
         if not output_path.is_relative_to(output_dir):
             raise DownloadFailed("The generated output path is outside the selected directory.")
-        if request.audio_only:
-            output_path = output_path.with_suffix(f".{request.audio_format.lower()}")
-        return output_path
+        return output_path.with_suffix("")
+
+    @staticmethod
+    def _matching_output_files(output_dir: Path, output_stem: Path) -> list[Path]:
+        prefix = f"{output_stem.name}."
+        try:
+            return sorted(
+                path.resolve()
+                for path in output_dir.iterdir()
+                if path.is_file() and path.name.casefold().startswith(prefix.casefold())
+            )
+        except OSError as error:
+            raise OutputDirectoryError(
+                f"Could not inspect the output directory: {error}"
+            ) from error
 
     @staticmethod
     def _format_selector(request: DownloadRequest, info: dict[str, object]) -> str:
@@ -299,6 +331,24 @@ class YtDlpVideoDownloader:
     @staticmethod
     def _raise_engine_error(error: DownloadError, downloading: bool = False) -> NoReturn:
         message = str(error).lower()
+        http_error = _HTTP_ERROR_PATTERN.search(str(error))
+        if http_error is not None:
+            status_code = int(http_error.group(1))
+            stage = (
+                "during the download operation"
+                if downloading
+                else "while retrieving media information"
+            )
+            if status_code == 403:
+                detail = (
+                    f"The upstream media server returned HTTP 403 Forbidden {stage}. "
+                    "The site or CDN may deny this request; dubilant will not retry or bypass it."
+                )
+            else:
+                detail = f"The upstream media server returned HTTP {status_code} {stage}."
+            if downloading:
+                raise DownloadFailed(detail) from error
+            raise MediaUnavailable(detail) from error
         if any(
             phrase in message
             for phrase in ("no space left on device", "disk quota exceeded", "errno 28")

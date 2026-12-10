@@ -15,6 +15,8 @@ dubilant download 'https://www.reddit.com/r/.../comments/.../' --audio-only --au
 
 Downloads aceitam URLs públicas do Reddit e do YouTube. O programa não configura credenciais nem contorna autenticação ou restrições de acesso. Qualidade de vídeo aceita `best` ou uma resolução exata como `720p`. O modo somente áudio usa MP3 por padrão e precisa de FFmpeg.
 
+Se o site ou CDN negar o stream com HTTP 403, o erro é identificado como uma recusa upstream; o programa não tenta contornar essa resposta.
+
 Princípios
 - Interface simples e previsível.
 - Suporte inicial planejado para Reddit e YouTube.
