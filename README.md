@@ -1,8 +1,19 @@
 # dubilant
 
-Uma ferramenta de linha de comando para baixar vídeos, com uma interface simples e consistente. O bootstrap atual oferece apenas a ajuda e a versão do programa; os fluxos de download ainda não foram implementados.
+Uma ferramenta de linha de comando para inspecionar mídia, listar formatos disponíveis e baixar vídeos ou áudio do Reddit e do YouTube, com uma interface simples e consistente.
 
-As plataformas iniciais planejadas para o MVP são Reddit e YouTube. O projeto usa yt-dlp como engine de extração e download, encapsulado na camada de infraestrutura; nenhum adapter ou fluxo de download está implementado ainda.
+As plataformas iniciais do MVP são Reddit e YouTube. O yt-dlp é usado como engine de extração e download, encapsulado na camada de infraestrutura.
+
+## Comandos
+
+```bash
+dubilant inspect 'https://www.youtube.com/watch?v=...'
+dubilant formats 'https://www.youtube.com/watch?v=...'
+dubilant download 'https://www.youtube.com/watch?v=...' --quality 720p --output ./downloads
+dubilant download 'https://www.reddit.com/r/.../comments/.../' --audio-only --audio-format mp3
+```
+
+Downloads aceitam URLs públicas do Reddit e do YouTube. O programa não configura credenciais nem contorna autenticação ou restrições de acesso. Qualidade de vídeo aceita `best` ou uma resolução exata como `720p`. O modo somente áudio usa MP3 por padrão e precisa de FFmpeg.
 
 Princípios
 - Interface simples e previsível.
@@ -22,5 +33,5 @@ uv run dubilant --help
 uv run dubilant --version
 ```
 
-FFmpeg é um executável externo opcional para operações futuras que exijam processamento de mídia. Ele não é necessário para instalar ou executar o bootstrap.
+FFmpeg é um executável externo. Não é necessário para instalar o programa, inspecionar mídia ou listar formatos; downloads somente de áudio e combinações de streams de vídeo podem exigir FFmpeg.
 

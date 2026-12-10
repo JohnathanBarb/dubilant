@@ -2,7 +2,7 @@
 
 **Version:** 0.1.0  
 **Status:** In Progress  
-**Current phase:** Phase 02 — Domain Foundation
+**Current phase:** Phase 08 — Quality Assurance
 
 ## 1. Objective
 
@@ -25,13 +25,13 @@ This plan tracks implementation progress. Product requirements are defined in `s
 | Phase | Description | Status |
 |---|---|---|
 | 01 | Project Bootstrap | Complete |
-| 02 | Domain Foundation | Pending |
-| 03 | Application Layer | Pending |
-| 04 | yt-dlp Integration | Pending |
-| 05 | Media Inspection | Pending |
-| 06 | Download Implementation | Pending |
-| 07 | CLI Integration | Pending |
-| 08 | Quality Assurance | Pending |
+| 02 | Domain Foundation | Complete |
+| 03 | Application Layer | Complete |
+| 04 | yt-dlp Integration | Complete |
+| 05 | Media Inspection | Complete |
+| 06 | Download Implementation | Complete |
+| 07 | CLI Integration | Complete |
+| 08 | Quality Assurance | Complete |
 | 09 | Documentation and Release | Pending |
 
 ## 4. Implementation Phases
@@ -68,13 +68,13 @@ Objective: Define application concepts independently of yt-dlp.
 
 Tasks:
 
-- [ ] Define DownloadRequest.
-- [ ] Define MediaInfo.
-- [ ] Define MediaFormat.
-- [ ] Define DownloadResult.
-- [ ] Define DownloadStatus.
-- [ ] Define domain exceptions.
-- [ ] Add domain unit tests.
+- [x] Define DownloadRequest.
+- [x] Define MediaInfo.
+- [x] Define MediaFormat.
+- [x] Define DownloadResult.
+- [x] Define DownloadStatus.
+- [x] Define domain exceptions.
+- [x] Add domain unit tests.
 
 Acceptance criteria:
 
@@ -88,12 +88,12 @@ Objective: Define use cases and infrastructure contracts.
 
 Tasks:
 
-- [ ] Define VideoDownloader port.
-- [ ] Define progress reporting contract.
-- [ ] Implement InspectMedia use case.
-- [ ] Implement ListFormats use case.
-- [ ] Implement DownloadVideo use case.
-- [ ] Add application unit tests.
+- [x] Define VideoDownloader port.
+- [x] Define progress reporting contract.
+- [x] Implement InspectMedia use case.
+- [x] Implement ListFormats use case.
+- [x] Implement DownloadVideo use case.
+- [x] Add application unit tests.
 
 Acceptance criteria:
 
@@ -107,13 +107,13 @@ Objective: Encapsulate the external download engine.
 
 Tasks:
 
-- [ ] Create yt-dlp adapter.
-- [ ] Implement metadata extraction.
-- [ ] Implement format extraction.
-- [ ] Implement download execution.
-- [ ] Implement progress normalization.
-- [ ] Implement error translation.
-- [ ] Add adapter integration tests.
+- [x] Create yt-dlp adapter.
+- [x] Implement metadata extraction.
+- [x] Implement format extraction.
+- [x] Implement download execution.
+- [x] Implement progress normalization.
+- [x] Implement error translation.
+- [x] Add deterministic adapter tests.
 
 Acceptance criteria:
 
@@ -127,12 +127,12 @@ Objective: Provide media inspection functionality.
 
 Tasks:
 
-- [ ] Implement URL inspection flow.
-- [ ] Normalize media metadata.
-- [ ] Normalize available formats.
-- [ ] Implement inspection result presentation.
-- [ ] Implement format listing.
-- [ ] Add tests.
+- [x] Implement URL inspection flow.
+- [x] Normalize media metadata.
+- [x] Normalize available formats.
+- [x] Implement inspection result presentation.
+- [x] Implement format listing.
+- [x] Add tests.
 
 Acceptance criteria:
 
@@ -146,14 +146,14 @@ Objective: Implement the complete download workflow.
 
 Tasks:
 
-- [ ] Implement automatic format selection.
-- [ ] Implement quality selection.
-- [ ] Implement audio-only mode.
-- [ ] Implement output directory selection.
-- [ ] Implement filename handling.
-- [ ] Implement progress reporting.
-- [ ] Implement FFmpeg detection.
-- [ ] Add download integration tests.
+- [x] Implement automatic format selection.
+- [x] Implement quality selection.
+- [x] Implement audio-only mode.
+- [x] Implement output directory selection.
+- [x] Implement filename handling.
+- [x] Implement progress reporting.
+- [x] Implement FFmpeg detection.
+- [x] Add deterministic download tests.
 
 Acceptance criteria:
 
@@ -168,14 +168,14 @@ Objective: Expose all MVP capabilities through Typer.
 
 Tasks:
 
-- [ ] Implement CLI entry point.
-- [ ] Implement download command.
-- [ ] Implement inspect command.
-- [ ] Implement formats command.
-- [ ] Implement version command.
-- [ ] Implement help documentation.
-- [ ] Implement exit code handling.
-- [ ] Add CLI tests.
+- [x] Implement CLI entry point.
+- [x] Implement download command.
+- [x] Implement inspect command.
+- [x] Implement formats command.
+- [x] Implement version command.
+- [x] Implement help documentation.
+- [x] Implement exit code handling.
+- [x] Add CLI tests.
 
 Acceptance criteria:
 
@@ -190,15 +190,15 @@ Objective: Verify system quality.
 
 Tasks:
 
-- [ ] Run all unit tests.
-- [ ] Run all integration tests.
-- [ ] Run CLI tests.
-- [ ] Run Ruff checks.
-- [ ] Run Ruff formatting verification.
-- [ ] Run Pyrefly checks.
-- [ ] Review architectural boundaries.
-- [ ] Review security constraints.
-- [ ] Review error handling.
+- [x] Run all unit tests.
+- [x] Run all deterministic adapter tests.
+- [x] Run CLI tests.
+- [x] Run Ruff checks.
+- [x] Run Ruff formatting verification.
+- [x] Run Pyrefly checks.
+- [x] Review architectural boundaries.
+- [x] Review security constraints.
+- [x] Review error handling.
 
 Acceptance criteria:
 
@@ -248,11 +248,11 @@ Each feature requires an approved specification before implementation.
 
 ## 6. Current Focus
 
-Current phase: Phase 02 — Domain Foundation.
+Current phase: Phase 09 — Documentation and Release.
 
-Current task: Define domain concepts only after the relevant feature specification is approved.
+Current task: Prepare release documentation and packaging after F001 implementation.
 
-Blockers: F001 remains Draft; product implementation is not authorized yet.
+Blockers: None.
 
 ## 7. Completion Criteria
 

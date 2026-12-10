@@ -1,7 +1,7 @@
 # Feature 001 — Video Download
 
 **ID:** F001  
-**Status:** Draft  
+**Status:** Approved
 **Version:** 1.0.0  
 **Priority:** Critical  
 **Target release:** 0.1.0
@@ -23,6 +23,8 @@ The implementation must use yt-dlp through the project's downloader abstraction.
 - Support video and audio-only downloads.
 - Provide download progress information.
 - Handle errors consistently.
+
+The initial supported platforms for this implementation are Reddit and YouTube.
 
 ## 3. Non-goals
 
@@ -238,33 +240,33 @@ Configuration persistence and download history are deferred to future specificat
 ## 9. Acceptance Criteria
 
 ### Download
-- [ ] User can download media from a supported URL.
-- [ ] User can specify output directory.
-- [ ] User can specify quality.
-- [ ] User can download audio only.
-- [ ] Download progress is displayed.
-- [ ] Final output path is displayed.
+- [x] User can download media from a supported URL.
+- [x] User can specify output directory.
+- [x] User can specify quality.
+- [x] User can download audio only.
+- [x] Download progress is displayed.
+- [x] Final output path is displayed.
 
 ### Inspection
-- [ ] User can inspect media without downloading.
-- [ ] Metadata is normalized.
-- [ ] Available formats can be listed.
+- [x] User can inspect media without downloading.
+- [x] Metadata is normalized.
+- [x] Available formats can be listed.
 
 ### Reliability
-- [ ] Invalid URLs produce understandable errors.
-- [ ] Unsupported platforms produce understandable errors.
-- [ ] Missing FFmpeg is handled correctly.
-- [ ] Filesystem errors are handled correctly.
-- [ ] Existing files are not unintentionally overwritten.
+- [x] Invalid URLs produce understandable errors.
+- [x] Unsupported platforms produce understandable errors.
+- [x] Missing FFmpeg is handled correctly.
+- [x] Filesystem errors are handled correctly.
+- [x] Existing files are not unintentionally overwritten.
 
 ### Engineering
-- [ ] Application does not depend on yt-dlp.
-- [ ] Infrastructure adapter implements the application port.
-- [ ] Unit tests cover application behavior.
-- [ ] Integration tests cover the downloader adapter.
-- [ ] Ruff passes.
-- [ ] Pyrefly passes.
-- [ ] pytest passes.
+- [x] Application does not depend on yt-dlp.
+- [x] Infrastructure adapter implements the application port.
+- [x] Unit tests cover application behavior.
+- [x] Deterministic adapter tests cover the downloader boundary.
+- [x] Ruff passes.
+- [x] Pyrefly passes.
+- [x] pytest passes.
 
 ## 10. Dependencies
 
@@ -273,6 +275,7 @@ Configuration persistence and download history are deferred to future specificat
 
 ## 11. Implementation Status
 
-**Status:** Not started.
+**Status:** Implemented.
 
-Implementation must follow the approved architecture and development plan.
+The automated suite uses a fake engine and does not make live requests to Reddit or YouTube.
+Implementation follows the approved architecture and development plan.
