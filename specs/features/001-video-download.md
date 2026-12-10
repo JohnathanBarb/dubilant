@@ -1,0 +1,278 @@
+# Feature 001 — Video Download
+
+**ID:** F001  
+**Status:** Draft  
+**Version:** 1.0.0  
+**Priority:** Critical  
+**Target release:** 0.1.0
+
+## 1. Overview
+
+Implement the core video downloading functionality of dubilant.
+
+Users must be able to inspect media URLs, discover available formats, configure download options, and download media through a consistent CLI interface.
+
+The implementation must use yt-dlp through the project's downloader abstraction.
+
+## 2. Goals
+
+- Support a broad range of platforms supported by the underlying engine.
+- Provide a consistent download interface.
+- Allow users to inspect media metadata.
+- Allow users to select download quality.
+- Support video and audio-only downloads.
+- Provide download progress information.
+- Handle errors consistently.
+
+## 3. Non-goals
+
+The initial feature does not include:
+
+- Playlist downloading.
+- Batch downloads.
+- Download queues.
+- Download history.
+- Persistent user profiles.
+- TUI.
+- Cloud synchronization.
+- DRM circumvention.
+- Automatic authentication or access restriction bypass.
+
+## 4. Functional Requirements
+
+### FR-001: Download media
+
+The user must be able to download media from a supported URL.
+
+Command:
+
+```bash
+dubilant download <URL>
+```
+
+Requirements:
+
+- URL is required.
+- Output directory is configurable.
+- Default output directory is the current working directory.
+- Format selection must have a sensible automatic default.
+- Download progress must be displayed.
+- Successful downloads must display the resulting file location.
+
+### FR-002: Inspect media
+
+The user must be able to inspect a URL without downloading its content.
+
+Command:
+
+```bash
+dubilant inspect <URL>
+```
+
+The inspection result must include, when available:
+
+- Title.
+- Extractor or platform.
+- Duration.
+- Uploader.
+- Available formats.
+- Media availability information.
+
+The application must not download the media during inspection.
+
+### FR-003: List available formats
+
+The user must be able to inspect available formats.
+
+Command:
+
+```bash
+dubilant formats <URL>
+```
+
+Format information should include:
+
+- Format identifier.
+- Extension.
+- Resolution.
+- Video codec.
+- Audio codec.
+- Approximate file size when available.
+
+The output must not expose raw engine objects.
+
+### FR-004: Select quality
+
+The user must be able to specify a preferred quality.
+
+Examples:
+
+```bash
+dubilant download <URL> --quality 720p
+dubilant download <URL> --quality 1080p
+dubilant download <URL> --quality best
+```
+
+The application must select the best compatible format matching the requested quality.
+
+If the requested quality is unavailable, the application must report the situation clearly rather than silently selecting an unexpected format.
+
+The default quality is `best`.
+
+### FR-005: Audio-only download
+
+The user must be able to download audio without video.
+
+Command:
+
+```bash
+dubilant download <URL> --audio-only
+```
+
+Requirements:
+
+- The user can specify an audio output format.
+- The default audio format is `mp3`.
+- FFmpeg must be detected when required.
+- Missing processing dependencies must produce actionable errors.
+
+### FR-006: Configure output directory
+
+The user must be able to select an output directory.
+
+Command:
+
+```bash
+dubilant download <URL> --output ./downloads
+```
+
+Requirements:
+
+- Create the output directory when necessary.
+- Validate write permissions.
+- Display the final output location.
+- Avoid unintended overwrites.
+
+### FR-007: Progress reporting
+
+The application must display download progress.
+
+Information should include, when available:
+
+- Percentage completed.
+- Download speed.
+- Downloaded size.
+- Estimated remaining time.
+
+Progress reporting must be independent of yt-dlp-specific callback structures.
+
+### FR-008: Error handling
+
+The application must provide understandable messages for:
+
+- Invalid URLs.
+- Unsupported platforms.
+- Unavailable media.
+- Authentication requirements.
+- Network errors.
+- Unavailable formats.
+- Filesystem permission errors.
+- Missing FFmpeg.
+- Download failures.
+
+Unexpected programming errors must not be silently swallowed.
+
+## 5. CLI Interface
+
+Initial command structure:
+
+```bash
+dubilant --help
+
+dubilant download <URL>
+dubilant download <URL> --quality 720p
+dubilant download <URL> --audio-only
+dubilant download <URL> --output ./downloads
+
+dubilant inspect <URL>
+dubilant formats <URL>
+
+dubilant --version
+```
+
+Options must have descriptive help messages.
+
+## 6. Application Contracts
+
+The application must interact with the downloader through a dedicated port.
+
+The port must support:
+
+- Media inspection.
+- Format discovery.
+- Download execution.
+- Progress reporting.
+
+All inputs and outputs must use application-owned types.
+
+No yt-dlp-specific object may cross the adapter boundary.
+
+## 7. Data and Persistence
+
+The initial version does not require an application database or YAML storage.
+
+Download output is written directly to the filesystem.
+
+Configuration persistence and download history are deferred to future specifications.
+
+## 8. Security and Legal Constraints
+
+- Only support downloads the user is authorized to perform.
+- Do not bypass DRM or technical access restrictions.
+- Do not execute URLs or metadata as shell commands.
+- Do not expose credentials in logs.
+- Treat extracted filenames as untrusted input.
+- Validate output paths.
+- Do not silently overwrite existing files.
+
+## 9. Acceptance Criteria
+
+### Download
+- [ ] User can download media from a supported URL.
+- [ ] User can specify output directory.
+- [ ] User can specify quality.
+- [ ] User can download audio only.
+- [ ] Download progress is displayed.
+- [ ] Final output path is displayed.
+
+### Inspection
+- [ ] User can inspect media without downloading.
+- [ ] Metadata is normalized.
+- [ ] Available formats can be listed.
+
+### Reliability
+- [ ] Invalid URLs produce understandable errors.
+- [ ] Unsupported platforms produce understandable errors.
+- [ ] Missing FFmpeg is handled correctly.
+- [ ] Filesystem errors are handled correctly.
+- [ ] Existing files are not unintentionally overwritten.
+
+### Engineering
+- [ ] Application does not depend on yt-dlp.
+- [ ] Infrastructure adapter implements the application port.
+- [ ] Unit tests cover application behavior.
+- [ ] Integration tests cover the downloader adapter.
+- [ ] Ruff passes.
+- [ ] Pyrefly passes.
+- [ ] pytest passes.
+
+## 10. Dependencies
+
+- yt-dlp.
+- FFmpeg for operations requiring media processing.
+
+## 11. Implementation Status
+
+**Status:** Not started.
+
+Implementation must follow the approved architecture and development plan.
