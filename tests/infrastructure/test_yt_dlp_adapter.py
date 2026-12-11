@@ -10,6 +10,7 @@ from dubilant.domain.errors import (
     AuthenticationRequired,
     DownloadFailed,
     FormatUnavailable,
+    MediaUnavailable,
     MissingDependency,
     OutputAlreadyExists,
     OutputDirectoryError,
@@ -332,6 +333,53 @@ def test_authentication_error_is_translated_without_engine_text() -> None:
         YtDlpVideoDownloader._raise_engine_error(
             cast(DownloadError, DownloadError("Please sign in"))
         )
+
+
+def test_reddit_inspect_error_does_not_claim_authentication_is_required() -> None:
+    engine_message = (
+        "[Reddit] 1yh7p7v: Account authentication is required. "
+        "Use --cookies-from-browser or --cookies for the authentication."
+    )
+
+    with pytest.raises(MediaUnavailable) as error:
+        YtDlpVideoDownloader._raise_engine_error(cast(DownloadError, DownloadError(engine_message)))
+
+    assert "may be publicly viewable" in str(error.value)
+    assert "media extraction could not access" in str(error.value)
+    assert "does not confirm that account authentication is required" in str(error.value)
+    assert "cookies" not in str(error.value).lower()
+    assert "--cookies" not in str(error.value)
+    assert "1yh7p7v" not in str(error.value)
+
+
+def test_other_extractor_authentication_message_uses_generic_inspect_error() -> None:
+    engine_message = "[Vimeo] Account authentication is required."
+
+    with pytest.raises(MediaUnavailable) as error:
+        YtDlpVideoDownloader._raise_engine_error(cast(DownloadError, DownloadError(engine_message)))
+
+    assert str(error.value) == (
+        "Could not retrieve media information. Check the connection and that the public media "
+        "is available."
+    )
+    assert "Reddit" not in str(error.value)
+    assert "authentication is required" not in str(error.value)
+
+
+def test_reddit_download_authentication_message_uses_generic_download_error() -> None:
+    engine_message = "[Reddit] 1yh7p7v: Account authentication is required."
+
+    with pytest.raises(DownloadFailed) as error:
+        YtDlpVideoDownloader._raise_engine_error(
+            cast(DownloadError, DownloadError(engine_message)), downloading=True
+        )
+
+    assert str(error.value) == (
+        "The media download failed. Check the connection and that the public media is available."
+    )
+    assert "Reddit" not in str(error.value)
+    assert "media information" not in str(error.value)
+    assert "authentication is required" not in str(error.value)
 
 
 def test_download_http_403_before_transfer_is_reported_without_raw_url(

@@ -373,9 +373,20 @@ class YtDlpVideoDownloader:
             raise MissingDependency(
                 "FFmpeg is required for this operation. Install FFmpeg and try again."
             ) from error
+        if not downloading and "[reddit]" in message and "authentication is required" in message:
+            raise MediaUnavailable(
+                "Could not retrieve media information from Reddit. The page may be publicly "
+                "viewable, but Reddit media extraction could not access the media. This does "
+                "not confirm that account authentication is required."
+            ) from error
         if any(
             phrase in message
-            for phrase in ("sign in", "log in", "authentication required", "login required")
+            for phrase in (
+                "sign in",
+                "log in",
+                "authentication required",
+                "login required",
+            )
         ):
             raise AuthenticationRequired(
                 "This media requires authentication. dubilant does not handle credentials "
