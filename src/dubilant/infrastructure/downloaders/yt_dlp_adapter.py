@@ -9,13 +9,16 @@ from pathlib import Path
 from typing import NoReturn, Protocol, cast
 
 from yt_dlp import YoutubeDL
+from yt_dlp.cookies import SUPPORTED_BROWSERS
 from yt_dlp.utils import DownloadError
 
+from dubilant.application.browser_cookies import BrowserAvailability, BrowserCookiesConfig
 from dubilant.application.ports import ProgressCallback
 from dubilant.domain.errors import (
     AuthenticationRequired,
     DownloadFailed,
     FormatUnavailable,
+    InvalidBrowserConfiguration,
     MediaUnavailable,
     MissingDependency,
     OutputAlreadyExists,
@@ -30,6 +33,7 @@ from dubilant.domain.models import (
 )
 from dubilant.domain.platforms import validate_media_url
 from dubilant.infrastructure.media.ffmpeg import find_ffmpeg
+from dubilant.infrastructure.system.browser_detection import detect_browser
 
 _HTTP_ERROR_PATTERN = re.compile(r"\bHTTP Error\s+(\d{3})\b", re.IGNORECASE)
 
@@ -48,6 +52,22 @@ class _YtDlpClient(Protocol):
     def prepare_filename(self, info_dict: dict[str, object]) -> str: ...
 
 
+class _SilentEngineLogger:
+    """Discard raw engine messages; only sanitized adapter errors reach the CLI."""
+
+    def debug(self, message: str) -> None:
+        del message
+
+    def info(self, message: str) -> None:
+        del message
+
+    def warning(self, message: str, once: bool = False) -> None:
+        del message, once
+
+    def error(self, message: str) -> None:
+        del message
+
+
 _EngineFactory = Callable[[dict[str, object]], _YtDlpClient]
 
 
@@ -59,8 +79,34 @@ def _engine_factory(options: dict[str, object]) -> _YtDlpClient:
 class YtDlpVideoDownloader:
     """Translate application requests to and from yt-dlp operations."""
 
-    def __init__(self, engine_factory: _EngineFactory = _engine_factory) -> None:
+    def __init__(
+        self,
+        engine_factory: _EngineFactory = _engine_factory,
+        browser_cookies: BrowserCookiesConfig | None = None,
+    ) -> None:
         self._engine_factory = engine_factory
+        self._browser_cookies = browser_cookies
+        if browser_cookies is not None and browser_cookies.browser not in SUPPORTED_BROWSERS:
+            supported = ", ".join(sorted(SUPPORTED_BROWSERS))
+            raise InvalidBrowserConfiguration(
+                f"Unsupported browser identifier. Supported browsers: {supported}. "
+                "Run 'dubilant browsers' to check local detection."
+            )
+
+    @staticmethod
+    def list_browsers() -> tuple[BrowserAvailability, ...]:
+        """List engine-supported browsers with filesystem-only detection hints."""
+        browsers: list[BrowserAvailability] = []
+        for identifier in sorted(SUPPORTED_BROWSERS):
+            application_detected, default_profile_found = detect_browser(identifier)
+            browsers.append(
+                BrowserAvailability(
+                    identifier=identifier,
+                    application_detected=application_detected,
+                    default_profile_found=default_profile_found,
+                )
+            )
+        return tuple(browsers)
 
     def inspect(self, url: str) -> MediaInfo:
         media_url = validate_media_url(url)
@@ -157,11 +203,11 @@ class YtDlpVideoDownloader:
             raise DownloadFailed("The engine did not produce one unambiguous output file.")
         return DownloadResult(path=output_files[0])
 
-    @staticmethod
-    def _base_options(output_dir: Path | None = None) -> dict[str, object]:
+    def _base_options(self, output_dir: Path | None = None) -> dict[str, object]:
         options: dict[str, object] = {
             "quiet": True,
             "no_warnings": True,
+            "logger": _SilentEngineLogger(),
             "noplaylist": True,
             "restrictfilenames": True,
             "windowsfilenames": True,
@@ -170,6 +216,8 @@ class YtDlpVideoDownloader:
         }
         if output_dir is not None:
             options["outtmpl"] = str(output_dir / "%(title)s [%(id)s].%(ext)s")
+        if self._browser_cookies is not None:
+            options["cookiesfrombrowser"] = (self._browser_cookies.browser, None, None, None)
         return options
 
     @staticmethod
@@ -373,6 +421,11 @@ class YtDlpVideoDownloader:
             raise MissingDependency(
                 "FFmpeg is required for this operation. Install FFmpeg and try again."
             ) from error
+        if "secretstorage" in message:
+            raise MissingDependency(
+                "Browser cookie access on Linux requires the optional browser-cookies extra. "
+                "Install it with 'uv sync --extra browser-cookies'."
+            ) from error
         if not downloading and "[reddit]" in message and "authentication is required" in message:
             raise MediaUnavailable(
                 "Could not retrieve media information from Reddit. The page may be publicly "
@@ -389,8 +442,8 @@ class YtDlpVideoDownloader:
             )
         ):
             raise AuthenticationRequired(
-                "This media requires authentication. dubilant does not handle credentials "
-                "or bypass access restrictions."
+                "Authentication is required for this media. Browser cookies are opt-in; use "
+                "'--cookies-from-browser BROWSER' only for media you are authorized to access."
             ) from error
         if downloading:
             raise DownloadFailed(

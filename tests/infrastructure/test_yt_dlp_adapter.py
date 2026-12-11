@@ -6,10 +6,12 @@ from typing import cast
 import pytest
 from yt_dlp.utils import DownloadError
 
+from dubilant.application.browser_cookies import BrowserCookiesConfig
 from dubilant.domain.errors import (
     AuthenticationRequired,
     DownloadFailed,
     FormatUnavailable,
+    InvalidBrowserConfiguration,
     MediaUnavailable,
     MissingDependency,
     OutputAlreadyExists,
@@ -143,6 +145,88 @@ def test_inspect_normalizes_engine_metadata_and_formats(tmp_path: Path) -> None:
     assert engines[0].process_called is False
 
 
+def test_inspect_omits_browser_cookie_option_by_default(tmp_path: Path) -> None:
+    engines: list[FakeEngine] = []
+    downloader = YtDlpVideoDownloader(make_factory(tmp_path / "sample.mp4", engines))
+
+    downloader.inspect("https://youtu.be/example")
+
+    assert "cookiesfrombrowser" not in engines[0].params
+
+
+def test_engine_options_use_silent_logger(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    engines: list[FakeEngine] = []
+    downloader = YtDlpVideoDownloader(make_factory(tmp_path / "sample.mp4", engines))
+    secret = "private-cookie-value"
+
+    downloader.inspect("https://youtu.be/example")
+    logger = engines[0].params["logger"]
+    assert isinstance(logger, yt_dlp_adapter._SilentEngineLogger)
+    logger.error(secret)
+
+    assert secret not in caplog.text
+
+
+def test_inspect_passes_browser_cookie_option_to_engine(tmp_path: Path) -> None:
+    engines: list[FakeEngine] = []
+    downloader = YtDlpVideoDownloader(
+        make_factory(tmp_path / "sample.mp4", engines),
+        BrowserCookiesConfig(browser="Brave"),
+    )
+
+    downloader.inspect("https://youtu.be/example")
+
+    assert engines[0].params["cookiesfrombrowser"] == ("brave", None, None, None)
+
+
+def test_download_passes_browser_cookie_option_to_metadata_and_download_engines(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(yt_dlp_adapter, "find_ffmpeg", lambda: Path("/usr/bin/ffmpeg"))
+    engines: list[FakeEngine] = []
+    downloader = YtDlpVideoDownloader(
+        make_factory(tmp_path / "out" / "sample.mp4", engines),
+        BrowserCookiesConfig(browser="brave"),
+    )
+
+    downloader.download(DownloadRequest("https://youtu.be/example", output_dir=tmp_path / "out"))
+
+    assert len(engines) == 2
+    assert all(
+        engine.params["cookiesfrombrowser"] == ("brave", None, None, None) for engine in engines
+    )
+
+
+def test_unsupported_browser_config_has_safe_error() -> None:
+    config = BrowserCookiesConfig(browser="not-a-real-browser")
+
+    with pytest.raises(InvalidBrowserConfiguration, match="Supported browsers") as error:
+        YtDlpVideoDownloader(browser_cookies=config)
+
+    assert "not-a-real-browser" not in str(error.value)
+
+
+def test_browser_list_uses_engine_support_and_system_detection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(yt_dlp_adapter, "SUPPORTED_BROWSERS", {"safari", "brave"})
+    detected: list[str] = []
+
+    def fake_detect(browser: str) -> tuple[bool | None, bool | None]:
+        detected.append(browser)
+        return browser == "brave", browser == "brave"
+
+    monkeypatch.setattr(yt_dlp_adapter, "detect_browser", fake_detect)
+
+    browsers = YtDlpVideoDownloader.list_browsers()
+
+    assert [browser.identifier for browser in browsers] == ["brave", "safari"]
+    assert all(browser.supported_by_yt_dlp for browser in browsers)
+    assert [browser.application_detected for browser in browsers] == [True, False]
+    assert detected == ["brave", "safari"]
+
+
 def test_download_uses_no_overwrite_and_returns_created_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -160,6 +244,7 @@ def test_download_uses_no_overwrite_and_returns_created_file(
     assert result.path == output_path.resolve()
     assert result.path.read_bytes() == b"media"
     assert engines[0].extract_info_calls == [("https://youtu.be/example", False)]
+    assert all("cookiesfrombrowser" not in engine.params for engine in engines)
     assert engines[1].params["nooverwrites"] is True
     assert engines[1].params["format"] == "bestvideo[height=720]+bestaudio/best[height=720]"
     assert engines[1].download_urls == ["https://youtu.be/example"]
@@ -329,10 +414,40 @@ def test_progress_hook_normalizes_engine_values() -> None:
 
 
 def test_authentication_error_is_translated_without_engine_text() -> None:
-    with pytest.raises(AuthenticationRequired, match="does not handle credentials"):
+    with pytest.raises(AuthenticationRequired, match="cookies are opt-in"):
         YtDlpVideoDownloader._raise_engine_error(
             cast(DownloadError, DownloadError("Please sign in"))
         )
+
+
+def test_secretstorage_error_is_sanitized() -> None:
+    secret = "browser-cookie-secret-value"
+
+    with pytest.raises(MissingDependency) as error:
+        YtDlpVideoDownloader._raise_engine_error(
+            cast(
+                DownloadError,
+                DownloadError(f"secretstorage not available; offending value: {secret}"),
+            )
+        )
+
+    assert "browser-cookies" in str(error.value)
+    assert secret not in str(error.value)
+
+
+def test_authentication_error_is_sanitized_from_engine_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret = "browser-cookie-secret-value"
+
+    with pytest.raises(AuthenticationRequired) as error:
+        YtDlpVideoDownloader._raise_engine_error(
+            cast(DownloadError, DownloadError(f"Please sign in with {secret}"))
+        )
+
+    assert "--cookies-from-browser BROWSER" in str(error.value)
+    assert secret not in str(error.value)
+    assert secret not in caplog.text
 
 
 def test_reddit_inspect_error_does_not_claim_authentication_is_required() -> None:

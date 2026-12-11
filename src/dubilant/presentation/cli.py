@@ -7,9 +7,10 @@ from unicodedata import category
 
 import typer
 
+from dubilant.application.browser_cookies import make_browser_cookies_config
 from dubilant.domain.errors import DubilantError
 from dubilant.domain.models import DownloadProgress, DownloadRequest, MediaFormat, MediaInfo
-from dubilant.presentation.bootstrap import build_services
+from dubilant.presentation.bootstrap import Services, build_services
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -40,10 +41,19 @@ def main(
 
 
 @app.command()
-def inspect(url: str) -> None:
+def inspect(
+    url: str,
+    cookies_from_browser: Annotated[
+        str | None,
+        typer.Option(
+            "--cookies-from-browser",
+            help="Explicitly use cookies from a supported browser for this operation.",
+        ),
+    ] = None,
+) -> None:
     """Show media details and available formats without downloading media."""
-    services = build_services()
     try:
+        services = _build_services(cookies_from_browser)
         media = services.inspect_media.execute(url)
     except DubilantError as error:
         _exit_with_error(error)
@@ -52,10 +62,19 @@ def inspect(url: str) -> None:
 
 
 @app.command()
-def formats(url: str) -> None:
+def formats(
+    url: str,
+    cookies_from_browser: Annotated[
+        str | None,
+        typer.Option(
+            "--cookies-from-browser",
+            help="Explicitly use cookies from a supported browser for this operation.",
+        ),
+    ] = None,
+) -> None:
     """List available formats without downloading media."""
-    services = build_services()
     try:
+        services = _build_services(cookies_from_browser)
         media_formats = services.list_formats.execute(url)
     except DubilantError as error:
         _exit_with_error(error)
@@ -82,10 +101,17 @@ def download(
         Path,
         typer.Option("--output", help="Output directory (default: current directory)."),
     ] = Path("."),
+    cookies_from_browser: Annotated[
+        str | None,
+        typer.Option(
+            "--cookies-from-browser",
+            help="Explicitly use cookies from a supported browser for this operation.",
+        ),
+    ] = None,
 ) -> None:
-    """Download one public media item to a local file."""
-    services = build_services()
+    """Download one media item to a local file."""
     try:
+        services = _build_services(cookies_from_browser)
         request = DownloadRequest(
             url=url,
             output_dir=output,
@@ -124,6 +150,45 @@ def download(
         _exit_with_error(error)
 
     typer.echo(f"Downloaded to: {_safe_terminal_text(str(result.path))}")
+
+
+@app.command()
+def browsers() -> None:
+    """List yt-dlp-supported browsers and non-invasive local detection hints."""
+    services = build_services()
+    browser_list = services.list_browsers.execute()
+    typer.echo("Browser | Supported by yt-dlp | App detected | Default profile found")
+    for browser in browser_list:
+        typer.echo(
+            " | ".join(
+                (
+                    _safe_terminal_text(browser.identifier),
+                    _yes_no(browser.supported_by_yt_dlp),
+                    _yes_no_unknown(browser.application_detected),
+                    _yes_no_unknown(browser.default_profile_found),
+                )
+            )
+        )
+    typer.echo(
+        "Detection checks executable and profile paths only; it does not inspect cookies, "
+        "access Keyring, or verify decryption."
+    )
+
+
+def _build_services(browser: str | None) -> Services:
+    """Build services with an optional, validated, per-command browser source."""
+    browser_cookies = make_browser_cookies_config(browser) if browser is not None else None
+    return build_services(browser_cookies)
+
+
+def _yes_no(value: bool) -> str:
+    return "yes" if value else "no"
+
+
+def _yes_no_unknown(value: bool | None) -> str:
+    if value is None:
+        return "unknown"
+    return _yes_no(value)
 
 
 def _exit_with_error(error: DubilantError) -> NoReturn:

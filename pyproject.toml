@@ -10,6 +10,11 @@ dependencies = [
     "yt-dlp>=2025.1.15",
 ]
 
+[project.optional-dependencies]
+browser-cookies = [
+    "secretstorage; sys_platform == 'linux'",
+]
+
 [project.scripts]
 dubilant = "dubilant.presentation.cli:app"
 

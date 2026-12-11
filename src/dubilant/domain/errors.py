@@ -17,12 +17,16 @@ class InvalidDownloadOptions(DubilantError):
     """The requested quality or output format is invalid."""
 
 
+class InvalidBrowserConfiguration(DubilantError):
+    """The requested browser cookie source is invalid or unsupported."""
+
+
 class MediaUnavailable(DubilantError):
     """Metadata could not be retrieved for the requested media."""
 
 
 class AuthenticationRequired(DubilantError):
-    """The media requires authentication, which this release does not provide."""
+    """The media requires authentication that yt-dlp could not provide."""
 
 
 class FormatUnavailable(DubilantError):
@@ -34,7 +38,7 @@ class DownloadFailed(DubilantError):
 
 
 class MissingDependency(DubilantError):
-    """An external executable required by an operation is missing."""
+    """A runtime dependency or external executable required by an operation is missing."""
 
 
 class OutputDirectoryError(DubilantError):

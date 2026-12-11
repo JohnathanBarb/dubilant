@@ -2,7 +2,7 @@
 
 **Version:** 0.1.0  
 **Status:** In Progress  
-**Current phase:** Phase 08 — Quality Assurance
+**Current phase:** Phase 10 — Optional Browser Cookie Authentication (F002)
 
 ## 1. Objective
 
@@ -33,6 +33,7 @@ This plan tracks implementation progress. Product requirements are defined in `s
 | 07 | CLI Integration | Complete |
 | 08 | Quality Assurance | Complete |
 | 09 | Documentation and Release | Pending |
+| 10 | Optional Browser Cookie Authentication (F002) | In Progress |
 
 ## 4. Implementation Phases
 
@@ -222,6 +223,29 @@ Acceptance criteria:
 
 A user can install, understand and operate dubilant using the README.
 
+### Phase 10 — Optional Browser Cookie Authentication (F002)
+
+Objective: Let users explicitly opt into yt-dlp browser-cookie extraction and inspect browser availability without reading cookie data.
+
+Tasks:
+
+- [x] Record the approved scope in `specs/features/002-browser-cookie-authentication.md`.
+- [x] Pass the application-owned browser cookie configuration through the composition root.
+- [x] Add `--cookies-from-browser` to inspect, formats, and download, with no default authentication.
+- [x] Add `dubilant browsers` with non-invasive executable/profile detection.
+- [x] Add the Linux-only `browser-cookies` extra and update the lock.
+- [x] Add deterministic tests for configuration, detection, dependency markers, and sanitized failures.
+- [x] Update README usage and limitations.
+- [x] Pass pytest, Ruff, Pyrefly, and `uv sync --locked`.
+- [ ] Obtain independent QA and code review; fix any findings.
+
+Acceptance criteria:
+
+- Cookies are used only when the command option is supplied.
+- Browser detection never opens cookie databases or accesses Keyring.
+- The engine remains responsible for extraction and decryption.
+- No Netscape cookie-file option or authentication bypass is implemented.
+
 ## 5. Future Roadmap
 
 These features are not part of the initial MVP.
@@ -248,11 +272,11 @@ Each feature requires an approved specification before implementation.
 
 ## 6. Current Focus
 
-Current phase: Phase 09 — Documentation and Release.
+Current phase: Phase 10 — Optional Browser Cookie Authentication (F002).
 
-Current task: Prepare release documentation and packaging after F001 implementation.
+Current task: Obtain independent QA and code review for F002; local quality gates pass.
 
-Blockers: None.
+Blockers: Independent QA and code review are pending; do not mark this phase complete until both approve.
 
 ## 7. Completion Criteria
 
