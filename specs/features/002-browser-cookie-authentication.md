@@ -1,8 +1,8 @@
 # Feature 002 — Optional Browser Cookie Authentication
 
-**ID:** F002  
-**Status:** Implemented; independent review pending  
-**Version:** 1.0.0  
+**ID:** F002
+**Status:** Approved
+**Version:** 1.0.0
 **Priority:** High
 
 ## 1. Overview
@@ -98,4 +98,4 @@ Deterministic tests must cover:
 
 ## 8. Implementation Status
 
-Implementation and local quality gates are complete. The project still requires independent QA and code review before commit.
+Implementation, independent QA, and code review are complete.

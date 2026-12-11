@@ -2,7 +2,7 @@
 
 **Version:** 0.1.0  
 **Status:** In Progress  
-**Current phase:** Phase 10 — Optional Browser Cookie Authentication (F002)
+**Current phase:** Phase 09 — Documentation and Release
 
 ## 1. Objective
 
@@ -33,7 +33,7 @@ This plan tracks implementation progress. Product requirements are defined in `s
 | 07 | CLI Integration | Complete |
 | 08 | Quality Assurance | Complete |
 | 09 | Documentation and Release | Pending |
-| 10 | Optional Browser Cookie Authentication (F002) | In Progress |
+| 10 | Optional Browser Cookie Authentication (F002) | Complete |
 
 ## 4. Implementation Phases
 
@@ -237,7 +237,7 @@ Tasks:
 - [x] Add deterministic tests for configuration, detection, dependency markers, and sanitized failures.
 - [x] Update README usage and limitations.
 - [x] Pass pytest, Ruff, Pyrefly, and `uv sync --locked`.
-- [ ] Obtain independent QA and code review; fix any findings.
+- [x] Obtain independent QA and code review; fix any findings.
 
 Acceptance criteria:
 
@@ -272,11 +272,11 @@ Each feature requires an approved specification before implementation.
 
 ## 6. Current Focus
 
-Current phase: Phase 10 — Optional Browser Cookie Authentication (F002).
+Current phase: Phase 09 — Documentation and Release.
 
-Current task: Obtain independent QA and code review for F002; local quality gates pass.
+Current task: Complete release documentation and packaging after F002 implementation.
 
-Blockers: Independent QA and code review are pending; do not mark this phase complete until both approve.
+Blockers: None.
 
 ## 7. Completion Criteria
 
