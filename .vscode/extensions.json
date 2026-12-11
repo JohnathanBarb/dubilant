@@ -1,0 +1,12 @@
+{
+    "recommendations": [
+        "ms-python.python",
+        "meta.pyrefly",
+        "charliermarsh.ruff",
+        "nefrob.vscode-just-syntax"
+    ],
+    "unwantedRecommendations": [
+        "ms-python.mypy-type-checker",
+        "ms-python.vscode-pylance"
+    ]
+}
