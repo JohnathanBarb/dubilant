@@ -1,9 +1,9 @@
 # Feature 002 — Optional Browser Cookie Authentication
 
-**ID:** F002
-**Status:** Approved
-**Version:** 1.0.0
-**Priority:** High
+- **ID:** F002
+- **Status:** Approved
+- **Version:** 1.0.0
+- **Priority:** High
 
 ## 1. Overview
 

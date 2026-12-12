@@ -274,7 +274,7 @@ Each feature requires an approved specification before implementation.
 
 Current phase: Phase 09 — Documentation and Release.
 
-Current task: Complete release documentation and packaging after F002 implementation.
+Current task: Complete Phase 09 documentation and initial release tasks after F002 implementation.
 
 Blockers: None.
 
