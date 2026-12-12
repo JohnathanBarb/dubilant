@@ -198,6 +198,38 @@ def test_download_passes_browser_cookie_option_to_metadata_and_download_engines(
     )
 
 
+@pytest.mark.parametrize("audio_only", [False, True])
+def test_download_points_engine_at_bundled_ffmpeg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audio_only: bool
+) -> None:
+    bundled = tmp_path / "bundle" / "ffmpeg" / "bin" / "ffmpeg"
+    monkeypatch.setattr(yt_dlp_adapter, "find_ffmpeg", lambda: bundled)
+    monkeypatch.setattr(yt_dlp_adapter, "find_bundled_ffmpeg", lambda: bundled)
+    engines: list[FakeEngine] = []
+    downloader = YtDlpVideoDownloader(make_factory(tmp_path / "out" / "sample.mp4", engines))
+
+    downloader.download(
+        DownloadRequest(
+            "https://youtu.be/example", output_dir=tmp_path / "out", audio_only=audio_only
+        )
+    )
+
+    assert all(engine.params["ffmpeg_location"] == str(bundled.parent) for engine in engines)
+
+
+def test_download_leaves_ffmpeg_lookup_to_the_engine_without_a_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(yt_dlp_adapter, "find_ffmpeg", lambda: Path("/usr/bin/ffmpeg"))
+    monkeypatch.setattr(yt_dlp_adapter, "find_bundled_ffmpeg", lambda: None)
+    engines: list[FakeEngine] = []
+    downloader = YtDlpVideoDownloader(make_factory(tmp_path / "out" / "sample.mp4", engines))
+
+    downloader.download(DownloadRequest("https://youtu.be/example", output_dir=tmp_path / "out"))
+
+    assert all("ffmpeg_location" not in engine.params for engine in engines)
+
+
 def test_unsupported_browser_config_has_safe_error() -> None:
     config = BrowserCookiesConfig(browser="not-a-real-browser")
 

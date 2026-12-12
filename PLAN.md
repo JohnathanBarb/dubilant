@@ -296,6 +296,10 @@ Current task: Complete Phase 09: validate the binary distribution workflows on G
 
 Blockers: None.
 
+In progress after 1.0.0:
+
+- [ ] Bundle FFmpeg inside both standalone executables (ADR 005). Implemented and verified on Linux; QA and code review approved with minor findings, which were fixed (91 tests pass, local Linux build, glibc check and smoke pass). Pending the first Windows and `ubuntu-22.04` runner builds.
+
 ## 7. Completion Criteria
 
 The MVP is complete when:

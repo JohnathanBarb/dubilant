@@ -1,6 +1,6 @@
 # ADR 004 — Distribute Standalone Binaries with PyInstaller
 
-**Status:** Accepted
+**Status:** Accepted, partially superseded by [ADR 005](005-bundle-ffmpeg-in-standalone-binaries.md) (FFmpeg is now bundled, and FFmpeg discovery under `src/` looks at whether the program is frozen)
 **Date:** 2026-12-12
 
 ## Context

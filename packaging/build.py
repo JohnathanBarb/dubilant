@@ -2,31 +2,61 @@
 
 Run it with the build dependency group installed, for example:
 
+    uv run --group build python packaging/build.py fetch-ffmpeg
     uv run --group build python packaging/build.py build --dist-dir dist --work-dir build
     uv run --group build python packaging/build.py smoke dist/dubilant
     uv run --group build python packaging/build.py package dist/dubilant --out-dir release
     uv run --group build python packaging/build.py glibc dist/dubilant --max 2.35
 
-The script never invokes a shell and never touches the network.
+The script never invokes a shell. Only fetch-ffmpeg uses the network, to download the
+FFmpeg archive pinned in packaging/ffmpeg.toml and verify its SHA256 (ADR 005).
 """
 
 import argparse
 import ast
+import hashlib
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import tomllib
+import urllib.request
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY_SCRIPT = ROOT / "packaging" / "pyinstaller_entry.py"
 SMOKE_TIMEOUT_SECONDS = 120
+FFMPEG_PINS = ROOT / "packaging" / "ffmpeg.toml"
+FFMPEG_DOWNLOAD_DIR = ROOT / "build" / "ffmpeg-download"
+FFMPEG_DOWNLOAD_ATTEMPTS = 3
+FFMPEG_LIBRARIES = (
+    "avcodec",
+    "avdevice",
+    "avfilter",
+    "avformat",
+    "avutil",
+    "swresample",
+    "swscale",
+)
+# Part of glibc: a copy from the build host must not shadow the one on the user's machine.
+HOST_LIBRARIES = ("libmvec.so.1",)
+# Read by packaging/pyinstaller_entry.py: run the bundled-FFmpeg self-test in this directory.
+SELFTEST_VARIABLE = "_DUBILANT_PACKAGING_SELFTEST"
 EXPECTED_COMMANDS = ("inspect", "formats", "download", "browsers")
+# Third-party notices shipped next to the executable: (source below packaging/, archive name).
+NOTICE_FILES = (
+    ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
+    ("licenses/LGPL-3.0.txt", "licenses/LGPL-3.0.txt"),
+    ("licenses/GPL-3.0.txt", "licenses/GPL-3.0.txt"),
+)
 # Typer and Rich force terminal output (colors, boxes) when these are set, which is
 # the case on GitHub Actions runners. The smoke test needs plain text.
 SMOKE_UNSET_VARIABLES = (
@@ -39,6 +69,7 @@ SMOKE_UNSET_VARIABLES = (
     "JUPYTER_COLUMNS",
     "JUPYTER_LINES",
     "LINES",
+    SELFTEST_VARIABLE,
 )
 # The real fix is removing the variables above; _TYPER_FORCE_DISABLE_TERMINAL is a private
 # Typer switch kept as an extra safeguard and may stop having an effect in a future release.
@@ -69,25 +100,221 @@ def platform_label() -> str:
     return f"{system}-x86_64"
 
 
-def build(dist_dir: Path, work_dir: Path, secretstorage: str) -> Path:
+@dataclass(frozen=True)
+class FfmpegPin:
+    """One pinned FFmpeg archive from packaging/ffmpeg.toml."""
+
+    url: str
+    asset: str
+    sha256: str
+
+
+def ffmpeg_pin(label: str) -> FfmpegPin:
+    with FFMPEG_PINS.open("rb") as file:
+        pins = tomllib.load(file)
+    asset = str(pins[label]["asset"])
+    return FfmpegPin(f"{pins['release_url']}/{asset}", asset, str(pins[label]["sha256"]))
+
+
+def verify_ffmpeg_archive(archive: Path, sha256: str) -> None:
+    """Fail unless the archive exists and matches the pinned hash."""
+    if not archive.is_file():
+        raise SystemExit(f"{archive} not found; run 'packaging/build.py fetch-ffmpeg' first")
+    with archive.open("rb") as handle:
+        actual = hashlib.file_digest(handle, "sha256").hexdigest()
+    if actual != sha256:
+        raise SystemExit(f"SHA256 mismatch for {archive.name}: expected {sha256}, got {actual}")
+
+
+def fetch_ffmpeg(download_dir: Path, pin: FfmpegPin) -> Path:
+    """Download the pinned archive, keeping it only when its SHA256 matches."""
+    download_dir.mkdir(parents=True, exist_ok=True)
+    archive = download_dir / pin.asset
+    partial = download_dir / f"{pin.asset}.part"
+    if archive.is_file():
+        try:
+            verify_ffmpeg_archive(archive, pin.sha256)
+        except SystemExit as error:
+            print(f"Discarding the cached archive: {error}")
+            archive.unlink()
+        else:
+            print(f"Using the verified archive {archive}")
+            return archive
+
+    for attempt in range(1, FFMPEG_DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(pin.url, timeout=60) as response:
+                with partial.open("wb") as handle:
+                    shutil.copyfileobj(response, handle)
+            verify_ffmpeg_archive(partial, pin.sha256)
+        except (OSError, SystemExit) as error:
+            partial.unlink(missing_ok=True)
+            print(f"Download attempt {attempt} of {pin.url} failed: {error}")
+        else:
+            partial.replace(archive)
+            print(f"Downloaded and verified {archive}")
+            return archive
+    raise SystemExit(f"Could not download a verified copy of {pin.asset}")
+
+
+def ffmpeg_members(names: Iterable[str], asset: str, label: str) -> dict[str, str]:
+    """Map the archive members to bundle to their paths below the ffmpeg directory.
+
+    Output names are rebuilt from strict patterns, so member names never choose a path.
+    """
+    root = re.escape(asset.removesuffix(".tar.xz").removesuffix(".zip"))
+    libraries = "|".join(FFMPEG_LIBRARIES)
+    if label == "windows-x86_64":
+        program = re.compile(rf"{root}/bin/(ffmpeg|ffprobe)\.exe")
+        library = re.compile(rf"{root}/bin/({libraries})-(\d+)\.dll")
+    else:
+        program = re.compile(rf"{root}/bin/(ffmpeg|ffprobe)")
+        # The regular file behind the soname symlink, stored under the soname.
+        library = re.compile(rf"{root}/lib/lib({libraries})\.so\.(\d+)\.\d+\.\d+")
+
+    members: dict[str, str] = {}
+    found: list[str] = []
+    for name in names:
+        if match := program.fullmatch(name):
+            members[name] = f"bin/{name.rsplit('/', 1)[1]}"
+        elif match := library.fullmatch(name):
+            base, major = match.group(1), match.group(2)
+            members[name] = (
+                f"bin/{base}-{major}.dll"
+                if label == "windows-x86_64"
+                else f"lib/lib{base}.so.{major}"
+            )
+        else:
+            continue
+        found.append(match.group(1))
+
+    expected = sorted(("ffmpeg", "ffprobe", *FFMPEG_LIBRARIES))
+    if sorted(found) != expected:
+        raise SystemExit(f"Unexpected content in {asset}: found {sorted(found)}")
+    return members
+
+
+def extract_ffmpeg(archive: Path, destination: Path, label: str) -> list[Path]:
+    """Extract only ffmpeg, ffprobe and their libraries from a verified archive."""
+    shutil.rmtree(destination, ignore_errors=True)
+    extracted: list[Path] = []
+
+    def write(relative: str, source: IO[bytes]) -> None:
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("wb") as handle:
+            shutil.copyfileobj(source, handle)
+        target.chmod(0o755)
+        extracted.append(target)
+
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as zip_file:
+            for name, relative in ffmpeg_members(zip_file.namelist(), archive.name, label).items():
+                with zip_file.open(name) as source:
+                    write(relative, source)
+    else:
+        with tarfile.open(archive, "r:xz") as tar_file:
+            regular = {member.name: member for member in tar_file if member.isfile()}
+            for name, relative in ffmpeg_members(regular, archive.name, label).items():
+                source = tar_file.extractfile(regular[name])
+                if source is None:
+                    raise SystemExit(f"Cannot read {name} from {archive.name}")
+                with source:
+                    write(relative, source)
+    return sorted(extracted)
+
+
+def bundle_path(extracted: Path) -> str:
+    """Path inside the executable of an extracted FFmpeg file."""
+    return f"ffmpeg/{extracted.parent.name}/{extracted.name}"
+
+
+def exclude_binaries(spec: str, names: set[str]) -> str:
+    """Drop the named top-level binaries from a generated PyInstaller spec.
+
+    PyInstaller collects the dependencies of ffmpeg a second time at the top level, which
+    would ship every FFmpeg library twice.
+    """
+    marker = "pyz = PYZ("
+    if spec.count(marker) != 1:
+        raise SystemExit("Unexpected PyInstaller spec layout")
+    excluded = ", ".join(repr(name) for name in sorted(names))
+    line = f"a.binaries = [entry for entry in a.binaries if entry[0] not in {{{excluded}}}]\n"
+    return spec.replace(marker, line + marker)
+
+
+def check_bundled_names(
+    names: Iterable[str], expected: Iterable[str], libraries: Iterable[str]
+) -> None:
+    present = {name.replace("\\", "/") for name in names}
+    missing = sorted(set(expected) - present)
+    if missing:
+        raise SystemExit(f"FFmpeg files missing from the executable: {', '.join(missing)}")
+    duplicated = sorted(set(libraries) & present)
+    if duplicated:
+        raise SystemExit(f"FFmpeg libraries bundled twice: {', '.join(duplicated)}")
+    shipped = sorted(name for name in present if name.rsplit("/", 1)[-1] in HOST_LIBRARIES)
+    if shipped:
+        raise SystemExit(f"Host libraries must not be bundled: {', '.join(shipped)}")
+
+
+def check_bundled_ffmpeg(executable: Path, expected: list[str], libraries: set[str]) -> None:
+    """Read the executable's own table of contents and require every FFmpeg file."""
+    from PyInstaller.archive.readers import CArchiveReader
+
+    contents = CArchiveReader(str(executable)).toc
+    # Typecode "b" is a real binary; a symlink or data entry would not satisfy the check.
+    binaries = [name for name, entry in contents.items() if entry[-1] == "b"]
+    check_bundled_names(binaries, expected, libraries)
+    print(f"Bundled FFmpeg: {len(expected)} files present in {executable.name}: OK")
+
+
+def build(
+    dist_dir: Path, work_dir: Path, secretstorage: str, download_dir: Path = FFMPEG_DOWNLOAD_DIR
+) -> Path:
+    label = platform_label()
+    pin = ffmpeg_pin(label)
+    archive = download_dir / pin.asset
+    verify_ffmpeg_archive(archive, pin.sha256)
+    ffmpeg_files = extract_ffmpeg(archive, work_dir / "ffmpeg", label)
+    ffmpeg_options = [
+        option
+        for file in ffmpeg_files
+        for option in ("--add-binary", f"{file}{os.pathsep}ffmpeg/{file.parent.name}")
+    ]
+    libraries = {file.name for file in ffmpeg_files if file.stem not in ("ffmpeg", "ffprobe")}
+    # A spec is generated first because no command line option can drop collected binaries.
+    spec_command = [
+        sys.executable,
+        "-m",
+        "PyInstaller.utils.cliutils.makespec",
+        "--onefile",
+        "--name",
+        "dubilant",
+        "--copy-metadata",
+        "dubilant",
+        *ffmpeg_options,
+        "--specpath",
+        str(work_dir),
+        str(ENTRY_SCRIPT),
+    ]
+    subprocess.run(spec_command, check=True, cwd=ROOT)
+    spec = work_dir / "dubilant.spec"
+    spec.write_text(
+        exclude_binaries(spec.read_text(encoding="utf-8"), libraries | set(HOST_LIBRARIES)),
+        encoding="utf-8",
+    )
     command = [
         sys.executable,
         "-m",
         "PyInstaller",
         "--noconfirm",
         "--clean",
-        "--onefile",
-        "--name",
-        "dubilant",
-        "--copy-metadata",
-        "dubilant",
         "--distpath",
         str(dist_dir),
         "--workpath",
         str(work_dir),
-        "--specpath",
-        str(work_dir),
-        str(ENTRY_SCRIPT),
+        str(spec),
     ]
     subprocess.run(command, check=True, cwd=ROOT)
 
@@ -95,6 +322,7 @@ def build(dist_dir: Path, work_dir: Path, secretstorage: str) -> Path:
     if not executable.is_file():
         raise SystemExit(f"PyInstaller did not produce {executable}")
     check_secretstorage(work_dir, secretstorage)
+    check_bundled_ffmpeg(executable, [bundle_path(file) for file in ffmpeg_files], libraries)
     return executable
 
 
@@ -146,13 +374,20 @@ def check_glibc(executable: Path, work_dir: Path, maximum: str) -> None:
         for section in analysis
         if isinstance(section, list)
         for entry in section
-        if isinstance(entry, tuple) and len(entry) == 3 and entry[2] == "BINARY"
+        if isinstance(entry, tuple)
+        and len(entry) == 3
+        and entry[2] in ("BINARY", "EXTENSION")
+        # Not shipped: removed from the spec before the executable is assembled.
+        and entry[0] not in HOST_LIBRARIES
     }
+    ffmpeg_files = {path for path in (work_dir / "ffmpeg").rglob("*") if path.is_file()}
+    if not ffmpeg_files or not ffmpeg_files <= libraries:
+        raise SystemExit("Cannot verify glibc: the bundled FFmpeg is not part of the analysis")
     offenders: list[str] = []
     checked = 0
     for binary in sorted({executable, *libraries}):
         if not binary.is_file():
-            continue
+            raise SystemExit(f"Cannot verify glibc: {binary} does not exist")
         with binary.open("rb") as handle:
             if handle.read(4) != b"\x7fELF":
                 continue
@@ -177,8 +412,11 @@ def strip_ansi(text: str) -> str:
     return ANSI_ESCAPE.sub("", text)
 
 
-def run_executable(executable: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def run_executable(
+    executable: Path, *args: str, extra_environment: Mapping[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     environment = smoke_environment(os.environ)
+    environment.update(extra_environment or {})
     return subprocess.run(
         [str(executable), *args],
         capture_output=True,
@@ -232,6 +470,24 @@ def smoke(executable: Path) -> None:
         unsupported,
     )
 
+    with tempfile.TemporaryDirectory() as temporary:
+        # An empty PATH leaves the bundled FFmpeg as the only one the program can find.
+        empty_path = Path(temporary) / "empty-path"
+        empty_path.mkdir()
+        selftest = run_executable(
+            executable,
+            extra_environment={
+                "PATH": str(empty_path),
+                SELFTEST_VARIABLE: str(Path(temporary) / "selftest"),
+            },
+        )
+    expect(
+        "bundled FFmpeg is found, encodes MP3 and merges video with audio",
+        selftest.returncode == 0 and "FFmpeg self-test passed" in selftest.stdout,
+        selftest,
+    )
+    print(strip_ansi(selftest.stdout).strip()[:SMOKE_OUTPUT_LIMIT])
+
     if failures:
         raise SystemExit(f"Smoke test failed: {', '.join(failures)}")
     print("Smoke test passed.")
@@ -246,6 +502,7 @@ def package(executable: Path, out_dir: Path) -> Path:
         (executable, f"{stem}/{executable_name}", 0o755),
         (ROOT / "LICENSE", f"{stem}/LICENSE", 0o644),
         (ROOT / "README.md", f"{stem}/README.md", 0o644),
+        *((ROOT / "packaging" / source, f"{stem}/{name}", 0o644) for source, name in NOTICE_FILES),
     ]
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -272,7 +529,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
 
+    fetch_parser = commands.add_parser(
+        "fetch-ffmpeg", help="Download and verify the pinned FFmpeg archive (uses the network)"
+    )
+    fetch_parser.add_argument("--download-dir", type=Path, default=FFMPEG_DOWNLOAD_DIR)
+
     build_parser = commands.add_parser("build", help="Build the onefile executable")
+    build_parser.add_argument("--ffmpeg-download-dir", type=Path, default=FFMPEG_DOWNLOAD_DIR)
     build_parser.add_argument("--dist-dir", type=Path, default=ROOT / "dist")
     build_parser.add_argument("--work-dir", type=Path, default=ROOT / "build")
     build_parser.add_argument(
@@ -297,8 +560,15 @@ def main() -> None:
     package_parser.add_argument("--out-dir", type=Path, default=ROOT / "release")
 
     arguments = parser.parse_args()
-    if arguments.command == "build":
-        build(arguments.dist_dir.resolve(), arguments.work_dir.resolve(), arguments.secretstorage)
+    if arguments.command == "fetch-ffmpeg":
+        fetch_ffmpeg(arguments.download_dir.resolve(), ffmpeg_pin(platform_label()))
+    elif arguments.command == "build":
+        build(
+            arguments.dist_dir.resolve(),
+            arguments.work_dir.resolve(),
+            arguments.secretstorage,
+            arguments.ffmpeg_download_dir.resolve(),
+        )
     elif arguments.command == "smoke":
         smoke(arguments.executable.resolve())
     elif arguments.command == "glibc":

@@ -69,6 +69,8 @@ jobs:
       - name: Install locked dependencies (Windows)
         if: runner.os == 'Windows'
         run: uv sync --locked --group build
+      - name: Download FFmpeg (pinned archive, SHA256 verified)
+        run: uv run --no-sync python packaging/build.py fetch-ffmpeg
       - name: Build executable
         env:
           SECRETSTORAGE: ${{ matrix.secretstorage }}

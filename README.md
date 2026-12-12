@@ -41,7 +41,7 @@ Princípios
 
 ## Instalação do binário
 
-Cada [release](https://github.com/JohnathanBarb/dubilant/releases) publica binários que não exigem Python nem uv:
+Cada [release](https://github.com/JohnathanBarb/dubilant/releases) publica binários que não exigem Python, uv nem FFmpeg:
 
 - `dubilant-X.Y.Z-linux-x86_64.tar.gz` (Linux x86_64, glibc 2.35 ou mais nova, por exemplo Ubuntu 22.04 ou posterior)
 - `dubilant-X.Y.Z-windows-x86_64.zip` (Windows x86_64)
@@ -69,7 +69,7 @@ Windows: extraia o `.zip` e execute `dubilant.exe` em um terminal. Em ambos os c
 
 Observações:
 
-- **FFmpeg não vem no pacote.** Instale pelo gerenciador de pacotes do sistema e deixe o executável no `PATH`. Ele só é necessário para áudio e para juntar streams de vídeo e áudio.
+- **FFmpeg já vem dentro do executável.** Não é preciso instalar nada para baixar só o áudio ou juntar vídeo e áudio. O binário usa o FFmpeg próprio mesmo que exista outro no `PATH`. É um build LGPL v3: veja `THIRD_PARTY_NOTICES.md` e a pasta `licenses/` no pacote (no repositório, em `packaging/`). Por causa dele, o executável tem cerca de 108 MB e demora um pouco mais para abrir.
 - **Windows e SmartScreen:** o binário ainda não é assinado digitalmente, então o Windows SmartScreen pode avisar sobre um aplicativo não reconhecido, e alguns antivírus podem marcá-lo como suspeito. Confira o SHA256 antes de executar.
 - **Linux e `/tmp`:** o executável extrai arquivos temporários ao iniciar. Se `/tmp` estiver montado com `noexec`, defina outro diretório, por exemplo `TMPDIR="$HOME/.cache/dubilant-tmp" ./dubilant ...` (o diretório precisa existir).
 - **Cookies de navegador no Linux:** o binário Linux já inclui `secretstorage`. O binário Windows não inclui.
@@ -103,13 +103,14 @@ O PyInstaller fica no grupo de dependências `build`, que o `uv sync` padrão n�
 
 ```bash
 uv sync --locked --group build --extra browser-cookies   # Linux (sem --extra no Windows)
+uv run --no-sync python packaging/build.py fetch-ffmpeg   # baixa o FFmpeg fixado e confere o SHA256
 uv run --no-sync python packaging/build.py build --dist-dir dist --work-dir build
 uv run --no-sync python packaging/build.py smoke dist/dubilant
 uv run --no-sync python packaging/build.py package dist/dubilant --out-dir release
 uv run --no-sync python packaging/build.py glibc dist/dubilant --max 2.35  # só no Linux
 ```
 
-Use `--no-sync` para que o `uv run` não ressincronize o ambiente antes de executar. O teste de fumaça não usa a rede nem baixa mídia.
+Use `--no-sync` para que o `uv run` não ressincronize o ambiente antes de executar. Só o `fetch-ffmpeg` usa a rede. O teste de fumaça não usa a rede nem baixa mídia: ele testa o FFmpeg embutido com vídeo e áudio sintéticos.
 
 ## Processo de release
 
@@ -131,6 +132,16 @@ O release envia o commit de versão e a tag diretamente para a `main`, que é pr
 5. Em **Settings → Rules → Rulesets**, edite o ruleset da `main` e adicione a deploy key à lista de bypass. Se existir um ruleset de tags para `v*`, faça o mesmo nele.
 
 Atenção: a documentação do GitHub consultada lista "Deploy keys" como ator de bypass de rulesets apenas no GitHub Enterprise Server. Esta opção ainda não foi verificada no github.com para este repositório. Se ela não aparecer na lista de bypass, o plano precisa mudar (por exemplo, para um GitHub App com permissão de bypass). Avise antes do primeiro release.
+
+### Revisar o FFmpeg a cada release
+
+A versão do FFmpeg embutido está fixada em `packaging/ffmpeg.toml` (tag, nomes dos arquivos e SHA256). **O Dependabot não acompanha esse arquivo**, então confira antes de cada release:
+
+1. Procure correções de segurança no FFmpeg e um build mensal mais novo em [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases). Use sempre o último build de um mês (guardado por dois anos), a variante `lgpl-shared`, nunca `latest`, GPL ou nonfree.
+2. Atualize `packaging/ffmpeg.toml` com os hashes do `checksums.sha256` daquele release, conferidos com `sha256sum` nos arquivos baixados.
+3. Atualize `packaging/THIRD_PARTY_NOTICES.md` (um teste falha se ele divergir dos valores fixados) e, se mudarem, os textos em `packaging/licenses/`.
+
+O build fixado atual deve deixar de existir por volta de novembro de 2028.
 
 ### Publicar uma versão
 

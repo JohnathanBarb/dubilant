@@ -32,7 +32,7 @@ from dubilant.domain.models import (
     MediaInfo,
 )
 from dubilant.domain.platforms import validate_media_url
-from dubilant.infrastructure.media.ffmpeg import find_ffmpeg
+from dubilant.infrastructure.media.ffmpeg import find_bundled_ffmpeg, find_ffmpeg
 from dubilant.infrastructure.system.browser_detection import detect_browser
 
 _HTTP_ERROR_PATTERN = re.compile(r"\bHTTP Error\s+(\d{3})\b", re.IGNORECASE)
@@ -214,6 +214,10 @@ class YtDlpVideoDownloader:
             "nooverwrites": True,
             "ignoreerrors": False,
         }
+        bundled_ffmpeg = find_bundled_ffmpeg()
+        if bundled_ffmpeg is not None:
+            # The directory, so yt-dlp picks up both ffmpeg and ffprobe.
+            options["ffmpeg_location"] = str(bundled_ffmpeg.parent)
         if output_dir is not None:
             options["outtmpl"] = str(output_dir / "%(title)s [%(id)s].%(ext)s")
         if self._browser_cookies is not None:
