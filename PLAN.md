@@ -227,7 +227,7 @@ Binary distribution and release (F003, ADR 004):
 - [x] Write `ci.yml`, `checks.yml`, `build-binaries.yml`, `release.yml` and Dependabot config for actions; validate YAML and exercise the version, commit, tag and atomic-push logic locally.
 - [x] Document binary installation and the release process (including deploy key setup) in the README.
 - [x] Obtain independent QA and code review of the distribution changes.
-- [ ] Run CI on GitHub: tests on Ubuntu and Windows, lint/types, and the Linux (`ubuntu-22.04`) and Windows binary builds with smoke tests.
+- [x] Run CI on GitHub: tests on Ubuntu and Windows, lint/types, and the Linux (`ubuntu-22.04`) and Windows binary builds with smoke tests.
 - [ ] Configure the `RELEASE_DEPLOY_KEY` deploy key and its bypass on `main` (repository owner); confirm the bypass option exists on github.com.
 - [ ] Publish the first release `1.0.0` through the Release workflow with `version: 1.0.0`.
 
@@ -298,9 +298,9 @@ Blockers: None.
 
 In progress after 1.0.0:
 
-- [ ] Bundle FFmpeg inside both standalone executables (ADR 005). Implemented and verified on Linux; QA and code review approved with minor findings, which were fixed (91 tests pass, local Linux build, glibc check and smoke pass). Pending the first Windows and `ubuntu-22.04` runner builds.
+- [x] Bundle FFmpeg inside both standalone executables (ADR 005). QA and code review approved with minor findings, which were fixed. Linux (`ubuntu-22.04`) and Windows runner builds and smoke tests pass (CI run for `852d7ad`).
 - [ ] Load only the Reddit and YouTube extractors (F001 FR-009), with a small resolver for Reddit short and share links (exception approved by the owner). Done and tested on Linux; real short links not yet tried.
-- [ ] Bundle Deno and the yt-dlp solver scripts inside both standalone executables (ADR 006). QA and code review approved with minor findings, fixed (141 tests, local Linux build, glibc and smoke pass). Pending the first Windows and `ubuntu-22.04` runner builds and a real YouTube test.
+- [ ] Bundle Deno and the yt-dlp solver scripts inside both standalone executables (ADR 006). QA and code review approved with minor findings, fixed (141 tests, local Linux build, glibc and smoke pass). Linux (`ubuntu-22.04`) and Windows runner builds and smoke tests pass (CI run for `852d7ad`). Pending a real YouTube test.
 - [ ] Follow-up: the executable still loads yt-dlp plugins from a `yt-dlp-plugins` folder next to it or in the user's configuration (found by QA; older than this work).
 
 ## 7. Completion Criteria
