@@ -85,6 +85,8 @@ FFmpeg is not bundled. The existing `shutil.which`-based detection works unchang
 - `dubilant browsers` exits 0.
 - `dubilant inspect https://example.com/x` exits 1 (unsupported platform) without a traceback.
 
+The smoke test runs the executable with a plain-output environment: variables that make Typer and Rich force terminal output (`GITHUB_ACTIONS`, `FORCE_COLOR`, `PY_COLORS`, `CLICOLOR_FORCE` and similar) are removed, `NO_COLOR=1`, `COLUMNS=200` and `TERM=dumb` are set, and ANSI sequences are stripped from the `--help` text before it is checked. Without this, `--help` is colored on GitHub Actions runners and the `Usage: dubilant` check fails.
+
 ### FR-008: Package contents
 
 - Each archive contains one top-level directory named like the archive without its extension, holding only the executable (`dubilant` or `dubilant.exe`), `LICENSE` and `README.md`. No FFmpeg.

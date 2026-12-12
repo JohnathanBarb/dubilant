@@ -20,12 +20,37 @@ import sys
 import tarfile
 import tomllib
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY_SCRIPT = ROOT / "packaging" / "pyinstaller_entry.py"
 SMOKE_TIMEOUT_SECONDS = 120
 EXPECTED_COMMANDS = ("inspect", "formats", "download", "browsers")
+# Typer and Rich force terminal output (colors, boxes) when these are set, which is
+# the case on GitHub Actions runners. The smoke test needs plain text.
+SMOKE_UNSET_VARIABLES = (
+    "GITHUB_ACTIONS",
+    "FORCE_COLOR",
+    "PY_COLORS",
+    "CLICOLOR_FORCE",
+    "TTY_COMPATIBLE",
+    "TTY_INTERACTIVE",
+    "JUPYTER_COLUMNS",
+    "JUPYTER_LINES",
+    "LINES",
+)
+# The real fix is removing the variables above; _TYPER_FORCE_DISABLE_TERMINAL is a private
+# Typer switch kept as an extra safeguard and may stop having an effect in a future release.
+SMOKE_VARIABLES = {
+    "NO_COLOR": "1",
+    "COLUMNS": "200",
+    "TERM": "dumb",
+    "PYTHONIOENCODING": "utf-8",
+    "_TYPER_FORCE_DISABLE_TERMINAL": "1",
+}
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+SMOKE_OUTPUT_LIMIT = 2000
 
 
 def project_version() -> str:
@@ -141,8 +166,19 @@ def check_glibc(executable: Path, work_dir: Path, maximum: str) -> None:
     print(f"glibc check: {checked} ELF files need at most GLIBC_{maximum}: OK")
 
 
+def smoke_environment(base: Mapping[str, str]) -> dict[str, str]:
+    """Environment for the smoke test: plain, deterministic output whatever the runner sets."""
+    environment = {k: v for k, v in base.items() if k not in SMOKE_UNSET_VARIABLES}
+    environment.update(SMOKE_VARIABLES)
+    return environment
+
+
+def strip_ansi(text: str) -> str:
+    return ANSI_ESCAPE.sub("", text)
+
+
 def run_executable(executable: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    environment = {**os.environ, "NO_COLOR": "1", "COLUMNS": "200", "PYTHONIOENCODING": "utf-8"}
+    environment = smoke_environment(os.environ)
     return subprocess.run(
         [str(executable), *args],
         capture_output=True,
@@ -166,8 +202,8 @@ def smoke(executable: Path) -> None:
         print(f"[{status}] {label} (exit {result.returncode})")
         if not ok:
             failures.append(label)
-            print(f"  stdout: {result.stdout.strip()[:500]}")
-            print(f"  stderr: {result.stderr.strip()[:500]}")
+            print(f"  stdout: {strip_ansi(result.stdout).strip()[:SMOKE_OUTPUT_LIMIT]}")
+            print(f"  stderr: {strip_ansi(result.stderr).strip()[:SMOKE_OUTPUT_LIMIT]}")
 
     version = run_executable(executable, "--version")
     expect(
@@ -177,11 +213,12 @@ def smoke(executable: Path) -> None:
     )
 
     help_result = run_executable(executable, "--help")
+    help_text = strip_ansi(help_result.stdout)
     expect(
         "--help exits 0 with 'Usage: dubilant' and all commands",
         help_result.returncode == 0
-        and "Usage: dubilant" in help_result.stdout
-        and all(command in help_result.stdout for command in EXPECTED_COMMANDS),
+        and "Usage: dubilant" in help_text
+        and all(command in help_text for command in EXPECTED_COMMANDS),
         help_result,
     )
 
