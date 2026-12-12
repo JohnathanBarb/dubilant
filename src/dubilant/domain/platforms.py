@@ -1,6 +1,6 @@
 """Validation for the platforms enabled in the initial release."""
 
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from dubilant.domain.errors import InvalidMediaUrl, UnsupportedPlatform
 
@@ -9,7 +9,11 @@ _REDDIT_HOSTS = ("reddit.com", "redd.it")
 
 
 def validate_media_url(url: str) -> str:
-    """Return an HTTP(S) URL on an initially supported platform."""
+    """Return an HTTP(S) URL on an initially supported platform.
+
+    The host is returned in its usual spelling (lower case, no trailing dot, no default
+    port), because the engine only recognizes that one.
+    """
     try:
         parsed: SplitResult = urlsplit(url)
         hostname = parsed.hostname
@@ -31,4 +35,8 @@ def validate_media_url(url: str) -> str:
     if not supported:
         raise UnsupportedPlatform("Only Reddit and YouTube URLs are supported in this release.")
 
-    return url
+    default_port = 443 if parsed.scheme == "https" else 80
+    netloc = host if port in {None, default_port} else f"{host}:{port}"
+    if netloc == parsed.netloc:
+        return url
+    return urlunsplit(parsed._replace(netloc=netloc))

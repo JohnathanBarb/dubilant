@@ -299,6 +299,9 @@ Blockers: None.
 In progress after 1.0.0:
 
 - [ ] Bundle FFmpeg inside both standalone executables (ADR 005). Implemented and verified on Linux; QA and code review approved with minor findings, which were fixed (91 tests pass, local Linux build, glibc check and smoke pass). Pending the first Windows and `ubuntu-22.04` runner builds.
+- [ ] Load only the Reddit and YouTube extractors (F001 FR-009), with a small resolver for Reddit short and share links (exception approved by the owner). Done and tested on Linux; real short links not yet tried.
+- [ ] Bundle Deno and the yt-dlp solver scripts inside both standalone executables (ADR 006). QA and code review approved with minor findings, fixed (141 tests, local Linux build, glibc and smoke pass). Pending the first Windows and `ubuntu-22.04` runner builds and a real YouTube test.
+- [ ] Follow-up: the executable still loads yt-dlp plugins from a `yt-dlp-plugins` folder next to it or in the user's configuration (found by QA; older than this work).
 
 ## 7. Completion Criteria
 

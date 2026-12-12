@@ -9,12 +9,14 @@ Run it with the build dependency group installed, for example:
     uv run --group build python packaging/build.py glibc dist/dubilant --max 2.35
 
 The script never invokes a shell. Only fetch-ffmpeg uses the network, to download the
-FFmpeg archive pinned in packaging/ffmpeg.toml and verify its SHA256 (ADR 005).
+FFmpeg archive pinned in packaging/ffmpeg.toml and verify its SHA256 (ADR 005). Deno comes
+from the build dependency group, pinned by version and hash in uv.lock (ADR 006).
 """
 
 import argparse
 import ast
 import hashlib
+import importlib.metadata
 import os
 import platform
 import re
@@ -46,9 +48,11 @@ FFMPEG_LIBRARIES = (
     "swresample",
     "swscale",
 )
+# Data files of yt-dlp-ejs that yt-dlp's own PyInstaller hook must have collected.
+SOLVER_SCRIPTS = ("yt_dlp_ejs/yt/solver/core.min.js", "yt_dlp_ejs/yt/solver/lib.min.js")
 # Part of glibc: a copy from the build host must not shadow the one on the user's machine.
 HOST_LIBRARIES = ("libmvec.so.1",)
-# Read by packaging/pyinstaller_entry.py: run the bundled-FFmpeg self-test in this directory.
+# Read by packaging/pyinstaller_entry.py: run the bundled-programs self-tests in this directory.
 SELFTEST_VARIABLE = "_DUBILANT_PACKAGING_SELFTEST"
 EXPECTED_COMMANDS = ("inspect", "formats", "download", "browsers")
 # Third-party notices shipped next to the executable: (source below packaging/, archive name).
@@ -56,6 +60,11 @@ NOTICE_FILES = (
     ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
     ("licenses/LGPL-3.0.txt", "licenses/LGPL-3.0.txt"),
     ("licenses/GPL-3.0.txt", "licenses/GPL-3.0.txt"),
+    ("licenses/Deno-LICENSE.txt", "licenses/Deno-LICENSE.txt"),
+    ("licenses/V8-LICENSE.txt", "licenses/V8-LICENSE.txt"),
+    ("licenses/ICU-LICENSE.txt", "licenses/ICU-LICENSE.txt"),
+    ("licenses/Apache-2.0.txt", "licenses/Apache-2.0.txt"),
+    ("licenses/yt-dlp-ejs-LICENSE.txt", "licenses/yt-dlp-ejs-LICENSE.txt"),
 )
 # Typer and Rich force terminal output (colors, boxes) when these are set, which is
 # the case on GitHub Actions runners. The smoke test needs plain text.
@@ -229,6 +238,20 @@ def bundle_path(extracted: Path) -> str:
     return f"ffmpeg/{extracted.parent.name}/{extracted.name}"
 
 
+def find_deno() -> Path:
+    """Return the Deno of the pinned build dependency, after checking that it is that one."""
+    from deno import find_deno_bin
+
+    executable = Path(find_deno_bin())
+    expected = f"deno {importlib.metadata.version('deno')} "
+    result = subprocess.run(
+        [str(executable), "--version"], capture_output=True, text=True, check=False
+    )
+    if result.returncode != 0 or not result.stdout.startswith(expected):
+        raise SystemExit(f"{executable} is not the locked {expected.strip()}")
+    return executable
+
+
 def exclude_binaries(spec: str, names: set[str]) -> str:
     """Drop the named top-level binaries from a generated PyInstaller spec.
 
@@ -249,7 +272,7 @@ def check_bundled_names(
     present = {name.replace("\\", "/") for name in names}
     missing = sorted(set(expected) - present)
     if missing:
-        raise SystemExit(f"FFmpeg files missing from the executable: {', '.join(missing)}")
+        raise SystemExit(f"Programs missing from the executable: {', '.join(missing)}")
     duplicated = sorted(set(libraries) & present)
     if duplicated:
         raise SystemExit(f"FFmpeg libraries bundled twice: {', '.join(duplicated)}")
@@ -258,15 +281,25 @@ def check_bundled_names(
         raise SystemExit(f"Host libraries must not be bundled: {', '.join(shipped)}")
 
 
-def check_bundled_ffmpeg(executable: Path, expected: list[str], libraries: set[str]) -> None:
-    """Read the executable's own table of contents and require every FFmpeg file."""
+def check_solver_scripts(names: Iterable[str]) -> None:
+    missing = sorted(set(SOLVER_SCRIPTS) - {name.replace("\\", "/") for name in names})
+    if missing:
+        raise SystemExit(f"Solver scripts missing from the executable: {', '.join(missing)}")
+
+
+def check_bundle(executable: Path, expected: list[str], libraries: set[str]) -> None:
+    """Read the executable's own table of contents and require every bundled file."""
     from PyInstaller.archive.readers import CArchiveReader
 
     contents = CArchiveReader(str(executable)).toc
     # Typecode "b" is a real binary; a symlink or data entry would not satisfy the check.
     binaries = [name for name, entry in contents.items() if entry[-1] == "b"]
     check_bundled_names(binaries, expected, libraries)
-    print(f"Bundled FFmpeg: {len(expected)} files present in {executable.name}: OK")
+    check_solver_scripts(contents)
+    print(
+        f"Bundled files: {len(expected)} programs and libraries and "
+        f"{len(SOLVER_SCRIPTS)} solver scripts present in {executable.name}: OK"
+    )
 
 
 def build(
@@ -277,6 +310,7 @@ def build(
     archive = download_dir / pin.asset
     verify_ffmpeg_archive(archive, pin.sha256)
     ffmpeg_files = extract_ffmpeg(archive, work_dir / "ffmpeg", label)
+    deno = find_deno()
     ffmpeg_options = [
         option
         for file in ffmpeg_files
@@ -294,6 +328,8 @@ def build(
         "--copy-metadata",
         "dubilant",
         *ffmpeg_options,
+        "--add-binary",
+        f"{deno}{os.pathsep}deno",
         "--specpath",
         str(work_dir),
         str(ENTRY_SCRIPT),
@@ -322,7 +358,8 @@ def build(
     if not executable.is_file():
         raise SystemExit(f"PyInstaller did not produce {executable}")
     check_secretstorage(work_dir, secretstorage)
-    check_bundled_ffmpeg(executable, [bundle_path(file) for file in ffmpeg_files], libraries)
+    programs = [bundle_path(file) for file in ffmpeg_files]
+    check_bundle(executable, [*programs, f"deno/{deno.name}"], libraries)
     return executable
 
 
@@ -383,6 +420,15 @@ def check_glibc(executable: Path, work_dir: Path, maximum: str) -> None:
     ffmpeg_files = {path for path in (work_dir / "ffmpeg").rglob("*") if path.is_file()}
     if not ffmpeg_files or not ffmpeg_files <= libraries:
         raise SystemExit("Cannot verify glibc: the bundled FFmpeg is not part of the analysis")
+    destinations = {
+        entry[0]
+        for section in analysis
+        if isinstance(section, list)
+        for entry in section
+        if isinstance(entry, tuple) and len(entry) == 3 and entry[2] == "BINARY"
+    }
+    if "deno/deno" not in destinations:
+        raise SystemExit("Cannot verify glibc: the bundled Deno is not part of the analysis")
     offenders: list[str] = []
     checked = 0
     for binary in sorted({executable, *libraries}):
@@ -471,7 +517,7 @@ def smoke(executable: Path) -> None:
     )
 
     with tempfile.TemporaryDirectory() as temporary:
-        # An empty PATH leaves the bundled FFmpeg as the only one the program can find.
+        # An empty PATH leaves the bundled programs as the only ones that can be found.
         empty_path = Path(temporary) / "empty-path"
         empty_path.mkdir()
         selftest = run_executable(
@@ -484,6 +530,11 @@ def smoke(executable: Path) -> None:
     expect(
         "bundled FFmpeg is found, encodes MP3 and merges video with audio",
         selftest.returncode == 0 and "FFmpeg self-test passed" in selftest.stdout,
+        selftest,
+    )
+    expect(
+        "bundled Deno is found and runs the YouTube solver scripts",
+        selftest.returncode == 0 and "JavaScript self-test passed" in selftest.stdout,
         selftest,
     )
     print(strip_ansi(selftest.stdout).strip()[:SMOKE_OUTPUT_LIMIT])

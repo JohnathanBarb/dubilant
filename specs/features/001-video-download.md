@@ -2,7 +2,7 @@
 
 **ID:** F001  
 **Status:** Approved
-**Version:** 1.0.0  
+**Version:** 1.1.0 (1.1.0 loads only the Reddit and YouTube extractors, FR-009)\
 **Priority:** Critical  
 **Target release:** 0.1.0
 
@@ -183,6 +183,18 @@ The application must provide understandable messages for:
 - Download failures.
 
 Unexpected programming errors must not be silently swallowed.
+
+### FR-009: Only Reddit and YouTube
+
+The engine must not leave Reddit and YouTube, neither for the URL the user typed nor for any URL found afterwards.
+
+- The adapter loads only the Reddit and YouTube extractors of yt-dlp (`allowed_extractors`); the generic extractor is never loaded.
+- **A Reddit post that links to any other site is rejected** with the unsupported platform error and a fixed message, without a traceback. This includes links to images and galleries. A Reddit post that links to YouTube keeps working.
+- yt-dlp has no extractor for `v.redd.it`, `redd.it`, Reddit `/s/` share links and `reddit.com/video/<id>`: they worked through the generic extractor. A small resolver in the adapter follows their redirect and continues only when it ends on a Reddit post. It extracts no media. Redirects are followed by the HTTP client of yt-dlp, so only the final address is checked, not the ones in between.
+- Other addresses without a matching extractor are rejected the same way, for example YouTube search results, the YouTube home page, subreddit listings and `consent.youtube.com` (an open redirect). The same applies to the embedded Reddit player (`reddit.com/link/<id>/video/<id>/player`) and to posts written as `reddit.com/u/<name>/comments/<id>`; use the normal address of the post.
+- A short or share link that does not end on a post fails with a message asking for the full address of the post.
+- The host of an accepted URL is normalized (lower case, no trailing dot, no default port) before it reaches the engine.
+- `allowed_extractors` does not stop a playlist entry from naming another extractor, so the adapter also refuses to register any extractor outside the list.
 
 ## 5. CLI Interface
 

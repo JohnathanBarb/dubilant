@@ -23,6 +23,7 @@ from dubilant.domain.errors import (
     MissingDependency,
     OutputAlreadyExists,
     OutputDirectoryError,
+    UnsupportedPlatform,
 )
 from dubilant.domain.models import (
     DownloadProgress,
@@ -32,10 +33,31 @@ from dubilant.domain.models import (
     MediaInfo,
 )
 from dubilant.domain.platforms import validate_media_url
+from dubilant.infrastructure.downloaders.yt_dlp_reddit_links import (
+    NOT_A_POST,
+    RedditShortLinkIE,
+)
 from dubilant.infrastructure.media.ffmpeg import find_bundled_ffmpeg, find_ffmpeg
 from dubilant.infrastructure.system.browser_detection import detect_browser
+from dubilant.infrastructure.system.deno import bundled_deno_path
 
 _HTTP_ERROR_PATTERN = re.compile(r"\bHTTP Error\s+(\d{3})\b", re.IGNORECASE)
+# The only yt-dlp extractors that may load, matched as whole names, ignoring case. Without
+# "generic", a link that leaves Reddit or YouTube has no extractor and is refused.
+_ALLOWED_EXTRACTORS = (
+    "youtube",
+    "youtube:tab",
+    "youtube:playlist",
+    "youtube:clip",
+    "YoutubeYtBe",
+    "YoutubeLivestreamEmbed",
+    "Reddit",
+)
+# allowed_extractors only limits the initial registration: yt-dlp still creates an extractor on
+# demand when a playlist entry names it, so registration itself is restricted too.
+_LOADABLE_EXTRACTORS = frozenset(
+    name.lower() for name in (*_ALLOWED_EXTRACTORS, RedditShortLinkIE.IE_NAME)
+)
 
 
 class _YtDlpClient(Protocol):
@@ -71,9 +93,19 @@ class _SilentEngineLogger:
 _EngineFactory = Callable[[dict[str, object]], _YtDlpClient]
 
 
+class _RestrictedYoutubeDL(YoutubeDL):
+    """A YoutubeDL that never registers an extractor outside the allowed ones."""
+
+    def add_info_extractor(self, ie):
+        if ie.IE_NAME.lower() in _LOADABLE_EXTRACTORS:
+            super().add_info_extractor(ie)
+
+
 def _engine_factory(options: dict[str, object]) -> _YtDlpClient:
-    factory = cast(Callable[[dict[str, object]], _YtDlpClient], YoutubeDL)
-    return factory(options)
+    factory = cast(Callable[[dict[str, object]], YoutubeDL], _RestrictedYoutubeDL)
+    engine = factory(options)
+    engine.add_info_extractor(RedditShortLinkIE())
+    return cast(_YtDlpClient, engine)
 
 
 class YtDlpVideoDownloader:
@@ -213,11 +245,15 @@ class YtDlpVideoDownloader:
             "windowsfilenames": True,
             "nooverwrites": True,
             "ignoreerrors": False,
+            "allowed_extractors": list(_ALLOWED_EXTRACTORS),
         }
         bundled_ffmpeg = find_bundled_ffmpeg()
         if bundled_ffmpeg is not None:
             # The directory, so yt-dlp picks up both ffmpeg and ffprobe.
             options["ffmpeg_location"] = str(bundled_ffmpeg.parent)
+        bundled_deno = bundled_deno_path()
+        if bundled_deno is not None:
+            options["js_runtimes"] = {"deno": {"path": str(bundled_deno)}}
         if output_dir is not None:
             options["outtmpl"] = str(output_dir / "%(title)s [%(id)s].%(ext)s")
         if self._browser_cookies is not None:
@@ -383,6 +419,17 @@ class YtDlpVideoDownloader:
     @staticmethod
     def _raise_engine_error(error: DownloadError, downloading: bool = False) -> NoReturn:
         message = str(error).lower()
+        # First: this engine message quotes the refused URL, which must not be shown.
+        if "no suitable extractor" in message:
+            raise UnsupportedPlatform(
+                "This link does not lead to a supported Reddit or YouTube video. "
+                "Links to other sites are not supported."
+            ) from None
+        if NOT_A_POST.lower() in message:
+            raise MediaUnavailable(
+                "This Reddit link could not be opened as a post. Open it in a browser and "
+                "copy the full address of the post."
+            ) from error
         http_error = _HTTP_ERROR_PATTERN.search(str(error))
         if http_error is not None:
             status_code = int(http_error.group(1))

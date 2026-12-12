@@ -4,14 +4,16 @@ import sys
 from pathlib import Path
 from shutil import which
 
+from dubilant.infrastructure.system.bundle import bundle_root
+
 
 def find_bundled_ffmpeg() -> Path | None:
     """Return the FFmpeg shipped inside the standalone executable, if running as one."""
-    bundle_root = getattr(sys, "_MEIPASS", None)
-    if not getattr(sys, "frozen", False) or bundle_root is None:
+    root = bundle_root()
+    if root is None:
         return None
     name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
-    executable = Path(bundle_root) / "ffmpeg" / "bin" / name
+    executable = root / "ffmpeg" / "bin" / name
     return executable if executable.is_file() else None
 
 

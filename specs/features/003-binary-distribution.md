@@ -2,20 +2,20 @@
 
 - **ID:** F003
 - **Status:** Approved
-- **Version:** 1.1.0 (1.1.0 bundles FFmpeg, ADR 005)
+- **Version:** 1.2.0 (1.1.0 bundles FFmpeg, ADR 005; 1.2.0 bundles Deno and the YouTube solver scripts, ADR 006)
 - **Priority:** High
-- **Target release:** 1.0.0 (first published release); bundled FFmpeg in the release after it
-- **Related:** ADR 004, ADR 005; F002 (optional `secretstorage` extra)
+- **Target release:** 1.0.0 (first published release); bundled FFmpeg and Deno in the release after it
+- **Related:** ADR 004, ADR 005, ADR 006; F002 (optional `secretstorage` extra)
 
 ## 1. Overview
 
 Distribute `dubilant` as a standalone executable for Linux x86_64 and Windows x86_64, built and published by GitHub Actions, together with a continuous-integration workflow and a manual release workflow that bumps the version, tags it and publishes a GitHub Release.
 
-The executable is produced with PyInstaller in `--onefile` mode (ADR 004) and carries FFmpeg inside it (ADR 005). The CLI, its commands and options are the same as in the Python installation. Distribution is a packaging concern; the only change under `src/` is that the frozen program finds its own FFmpeg and hands it to yt-dlp.
+The executable is produced with PyInstaller in `--onefile` mode (ADR 004) and carries FFmpeg (ADR 005), Deno and the YouTube solver scripts (ADR 006) inside it. The CLI, its commands and options are the same as in the Python installation. Distribution is a packaging concern; the only change it needs under `src/` is that the frozen program finds its own FFmpeg and Deno and hands them to yt-dlp.
 
 ## 2. Goals
 
-- Let users run `dubilant` without installing Python, uv or FFmpeg.
+- Let users run `dubilant` without installing Python, uv, FFmpeg or Deno.
 - Build each binary natively on its target operating system.
 - Prove each binary works (offline smoke test) before anything is published.
 - Make a release a single manual action with a controlled version bump.
@@ -29,22 +29,22 @@ The executable is produced with PyInstaller in `--onefile` mode (ADR 004) and ca
 - Linux compatibility below glibc 2.35 (for example RHEL 8/9 through a manylinux container).
 - GPL or nonfree FFmpeg builds, and building FFmpeg in this repository.
 - Installers, auto-update, package-manager packages, PyPI publication.
-- Any change to CLI interfaces or to runtime dependencies, and any change to `src/` other than FR-005.
+- Any change to CLI interfaces, any runtime dependency other than `yt-dlp-ejs` (FR-013), and any change to `src/` other than FR-005 and FR-013.
 - Live downloads in any workflow.
 
 ## 4. Functional Requirements
 
 ### FR-001: PyInstaller as a build-only dependency
 
-- PyInstaller is declared only in the `build` dependency group of `pyproject.toml` as `pyinstaller>=6.22,<7` and locked in `uv.lock`.
+- PyInstaller is declared only in the `build` dependency group of `pyproject.toml` as `pyinstaller>=6.22,<7` and locked in `uv.lock`. The same group holds `deno` (FR-013).
 - It is not in `[project].dependencies`, in any optional extra, or in the `dev` group, and the default `uv sync --locked` does not install it.
 - Builds install it explicitly with `--group build`.
 
 ### FR-002: Entry point and build options
 
 - `packaging/pyinstaller_entry.py` imports the Typer `app` from `dubilant.presentation.cli` and calls `app(prog_name="dubilant")`, so help text shows `Usage: dubilant` regardless of the file name.
-- `packaging/build.py` generates a PyInstaller spec (`--onefile --name dubilant --copy-metadata dubilant`, plus the FFmpeg files of FR-005), removes from it the second copy of the FFmpeg libraries and `libmvec`, and builds from it. The spec is not committed. The script also provides the `fetch-ffmpeg`, `smoke`, `glibc` and `package` subcommands used by the workflows. It never invokes a shell, and only `fetch-ffmpeg` uses the network.
-- When `_DUBILANT_PACKAGING_SELFTEST` is set and there are no arguments, the entry point runs `packaging/ffmpeg_selftest.py` instead of the CLI (FR-007).
+- `packaging/build.py` generates a PyInstaller spec (`--onefile --name dubilant --copy-metadata dubilant`, plus the FFmpeg files of FR-005 and Deno of FR-013), removes from it the second copy of the FFmpeg libraries and `libmvec`, and builds from it. The spec is not committed. The script also provides the `fetch-ffmpeg`, `smoke`, `glibc` and `package` subcommands used by the workflows. It never invokes a shell, and only `fetch-ffmpeg` uses the network.
+- When `_DUBILANT_PACKAGING_SELFTEST` is set and there are no arguments, the entry point runs `packaging/ffmpeg_selftest.py` and then `packaging/javascript_selftest.py` instead of the CLI (FR-007).
 - Package metadata is copied so `dubilant --version` reports the project version through `importlib.metadata`. No hidden imports are added unless the smoke test requires them.
 
 ### FR-003: Targets
@@ -55,7 +55,7 @@ The executable is produced with PyInstaller in `--onefile` mode (ADR 004) and ca
 | Windows x86_64 | `windows-latest` | `dubilant-X.Y.Z-windows-x86_64.zip` |
 
 - Each binary is built on its native runner with Python 3.13.
-- The Linux binary requires glibc 2.35 or newer; the workflow fails if the executable or any shared library bundled into it (read from PyInstaller's `Analysis-00.toc`) references a newer glibc symbol version (`packaging/build.py glibc`). The check fails if the FFmpeg files of FR-005 are not part of that analysis.
+- The Linux binary requires glibc 2.35 or newer; the workflow fails if the executable or any shared library bundled into it (read from PyInstaller's `Analysis-00.toc`) references a newer glibc symbol version (`packaging/build.py glibc`). The check fails if the FFmpeg files of FR-005 or Deno of FR-013 are not part of that analysis.
 - If `ubuntu-22.04` is retired by GitHub, the runner choice must be revisited through a new decision before changing it.
 
 ### FR-004: `secretstorage` in the Linux binary
@@ -92,12 +92,13 @@ Both executables contain `ffmpeg`, `ffprobe` and their shared libraries under `f
 - `dubilant browsers` exits 0.
 - `dubilant inspect https://example.com/x` exits 1 (unsupported platform) without a traceback.
 - With an empty `PATH`, the self-test inside the executable exits 0: the program finds its bundled FFmpeg; `ffmpeg` and `ffprobe` run and are not GPL or nonfree; the `libmp3lame` encoder exists; and, through the yt-dlp adapter with synthetic local media, video and audio are merged and audio is converted to MP3.
+- In the same run: yt-dlp accepts the bundled Deno as a supported runtime, loads the solver scripts of `yt-dlp-ejs` with the hashes it expects, and Deno runs them on a tiny stand-in for the YouTube player script.
 
 The smoke test runs the executable with a plain-output environment: variables that make Typer and Rich force terminal output (`GITHUB_ACTIONS`, `FORCE_COLOR`, `PY_COLORS`, `CLICOLOR_FORCE` and similar) are removed, `NO_COLOR=1`, `COLUMNS=200` and `TERM=dumb` are set, and ANSI sequences are stripped from the `--help` text before it is checked. Without this, `--help` is colored on GitHub Actions runners and the `Usage: dubilant` check fails.
 
 ### FR-008: Package contents
 
-- Each archive contains one top-level directory named like the archive without its extension, holding only the executable (`dubilant` or `dubilant.exe`), `LICENSE`, `README.md`, `THIRD_PARTY_NOTICES.md` and `licenses/` (LGPL v3 and GPL v3 texts). No separate FFmpeg files.
+- Each archive contains one top-level directory named like the archive without its extension, holding only the executable (`dubilant` or `dubilant.exe`), `LICENSE`, `README.md`, `THIRD_PARTY_NOTICES.md` and `licenses/` (LGPL v3, GPL v3, Deno, V8, ICU, Apache 2.0 and yt-dlp-ejs texts). No separate FFmpeg or Deno files.
 - `SHA256SUMS` lists both archives and is verifiable with `sha256sum -c SHA256SUMS`.
 
 ### FR-009: Manual release workflow and versioning
@@ -136,15 +137,27 @@ If any step before publishing fails, nothing is committed, tagged or released. I
 
 ### FR-012: Documentation
 
-The README documents downloading and verifying the binary, the bundled FFmpeg and its license, reviewing the FFmpeg pin at each release, the minimum glibc, the unsigned-binary SmartScreen warning, the `TMPDIR` workaround for a `noexec` `/tmp`, and the release process including the deploy key setup.
+The README documents downloading and verifying the binary, the bundled FFmpeg, Deno and their licenses, reviewing the FFmpeg pin at each release, the minimum glibc, the unsigned-binary SmartScreen warning, the `TMPDIR` workaround for a `noexec` `/tmp`, and the release process including the deploy key setup.
 
 ## 5. Security and Legal Constraints
 
 - No DRM circumvention or access-control bypass is introduced.
 - Workflows never run live downloads, never use cookies or accounts, and never log credentials.
 - Binaries are unsigned in this feature; users verify integrity with `SHA256SUMS`.
-- The binary embeds third-party packages under their own licenses (for example MIT, BSD, Apache-2.0). `THIRD_PARTY_NOTICES.md` covers FFmpeg (license, origin and source of the exact version); a consolidated notice for the Python packages is still a follow-up.
+- The binary embeds third-party packages under their own licenses (for example MIT, BSD, Apache-2.0). `THIRD_PARTY_NOTICES.md` covers FFmpeg, Deno and yt-dlp-ejs (license, origin and source of the exact version); it does not name each Rust library inside Deno, and a consolidated notice for the Python packages is still a follow-up.
 - FFmpeg archives are untrusted until their SHA256 matches the pin, and only expected file names are extracted from them.
+
+## 5a. Bundled Deno and solver scripts
+
+### FR-013: Deno and yt-dlp-ejs
+
+Both executables contain Deno under `deno/` and the solver scripts of `yt-dlp-ejs` (ADR 006).
+
+- **Versions:** `yt-dlp-ejs` is a runtime dependency at exactly the version the locked yt-dlp requires; `deno` is in the `build` group only, at the version yt-dlp pins. A test fails if they drift.
+- **Source:** the official `deno` wheel on PyPI, with hashes pinned in `uv.lock`.
+- **Build gate:** the build fails if Deno does not report the locked version, or if Deno or a solver script is missing from the executable.
+- **Discovery:** the frozen program passes the path of its own Deno to yt-dlp (`js_runtimes`) and never takes one from `PATH` or the current directory. Python installations keep the default of yt-dlp.
+- **No downloads at run time:** `remote_components` stays disabled.
 
 ## 6. Release Prerequisites (one-time, by the repository owner)
 
@@ -159,7 +172,7 @@ The GitHub documentation checked while writing this spec lists deploy keys as a 
 ## 7. Testing Strategy
 
 - A pytest test verifies that PyInstaller is only in the `build` group and not in the default dependencies, extras or locked default groups (`tests/test_optional_dependencies.py`).
-- pytest covers FFmpeg discovery, `ffmpeg_location`, hash verification, member selection, the bundle and glibc checks, package contents and the notices matching the pins.
+- pytest covers FFmpeg and Deno discovery, `js_runtimes`, the versions that must follow yt-dlp, `ffmpeg_location`, hash verification, member selection, the bundle and glibc checks, package contents and the notices matching the pins.
 - The offline smoke test (FR-007) is run by CI on both operating systems for every pull request.
 - Workflow YAML is validated syntactically; the commit, tag and atomic-push logic is exercised locally against a throwaway bare repository.
 - No test or workflow depends on live third-party services, real accounts or private content.
@@ -184,6 +197,15 @@ These replace the 1.0.0 items above about the archive contents and `src/`.
 - [x] The Linux executable builds locally with FFmpeg inside, and the smoke self-test passes with an empty `PATH`.
 - [x] The FFmpeg files need glibc 2.28 at most, and the archive holds the notices and license texts.
 - [ ] The build, smoke self-test and glibc check pass on the Windows and `ubuntu-22.04` runners.
+
+### Bundled Deno (ADR 006)
+
+These add to the items above.
+
+- [x] The Linux executable builds locally with Deno inside, and both smoke self-tests pass with an empty `PATH`.
+- [x] Deno needs glibc 2.27 at most, and the archive holds the notices and license texts.
+- [ ] The build, smoke self-tests and glibc check pass on the Windows and `ubuntu-22.04` runners.
+- [ ] A real YouTube video lists its formats with the binary (manual check; no workflow uses live services).
 
 ## 9. Implementation Status
 

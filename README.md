@@ -4,6 +4,8 @@ Uma ferramenta de linha de comando para inspecionar mídia, listar formatos disp
 
 As plataformas iniciais do MVP são Reddit e YouTube. O yt-dlp é usado como engine de extração e download, encapsulado na camada de infraestrutura.
 
+O programa não sai do Reddit e do YouTube: um post do Reddit que aponta para outro site (inclusive imagens e galerias) é recusado como plataforma não suportada. Links do YouTube dentro de posts do Reddit continuam funcionando.
+
 ## Comandos
 
 ```bash
@@ -41,7 +43,7 @@ Princípios
 
 ## Instalação do binário
 
-Cada [release](https://github.com/JohnathanBarb/dubilant/releases) publica binários que não exigem Python, uv nem FFmpeg:
+Cada [release](https://github.com/JohnathanBarb/dubilant/releases) publica binários que não exigem Python, uv, FFmpeg nem Deno:
 
 - `dubilant-X.Y.Z-linux-x86_64.tar.gz` (Linux x86_64, glibc 2.35 ou mais nova, por exemplo Ubuntu 22.04 ou posterior)
 - `dubilant-X.Y.Z-windows-x86_64.zip` (Windows x86_64)
@@ -69,7 +71,9 @@ Windows: extraia o `.zip` e execute `dubilant.exe` em um terminal. Em ambos os c
 
 Observações:
 
-- **FFmpeg já vem dentro do executável.** Não é preciso instalar nada para baixar só o áudio ou juntar vídeo e áudio. O binário usa o FFmpeg próprio mesmo que exista outro no `PATH`. É um build LGPL v3: veja `THIRD_PARTY_NOTICES.md` e a pasta `licenses/` no pacote (no repositório, em `packaging/`). Por causa dele, o executável tem cerca de 108 MB e demora um pouco mais para abrir.
+- **FFmpeg já vem dentro do executável.** Não é preciso instalar nada para baixar só o áudio ou juntar vídeo e áudio. O binário usa o FFmpeg próprio mesmo que exista outro no `PATH`. É um build LGPL v3: veja `THIRD_PARTY_NOTICES.md` e a pasta `licenses/` no pacote (no repositório, em `packaging/`).
+- **Deno já vem dentro do executável.** O Deno é o programa que roda o JavaScript que o yt-dlp precisa para o YouTube; os scripts de resolução (`yt-dlp-ejs`) também vão dentro. Nada é baixado durante a execução.
+- **Tamanho:** com FFmpeg e Deno, o executável tem cerca de 150 MB, demora um pouco mais para abrir (cerca de 1,5 s no Linux testado) e usa cerca de 350 MB temporários enquanto roda.
 - **Windows e SmartScreen:** o binário ainda não é assinado digitalmente, então o Windows SmartScreen pode avisar sobre um aplicativo não reconhecido, e alguns antivírus podem marcá-lo como suspeito. Confira o SHA256 antes de executar.
 - **Linux e `/tmp`:** o executável extrai arquivos temporários ao iniciar. Se `/tmp` estiver montado com `noexec`, defina outro diretório, por exemplo `TMPDIR="$HOME/.cache/dubilant-tmp" ./dubilant ...` (o diretório precisa existir).
 - **Cookies de navegador no Linux:** o binário Linux já inclui `secretstorage`. O binário Windows não inclui.
@@ -87,6 +91,8 @@ uv run dubilant --version
 ```
 
 FFmpeg é um executável externo. Não é necessário para instalar o programa, inspecionar mídia ou listar formatos; downloads somente de áudio e combinações de streams de vídeo podem exigir FFmpeg.
+
+Numa instalação a partir do código-fonte, o YouTube também precisa do [Deno](https://docs.deno.com/runtime/getting_started/installation/) 2.3 ou mais novo instalado; sem ele, formatos podem faltar. Os binários já trazem o seu.
 
 Verificações antes de abrir um pull request:
 
@@ -110,7 +116,7 @@ uv run --no-sync python packaging/build.py package dist/dubilant --out-dir relea
 uv run --no-sync python packaging/build.py glibc dist/dubilant --max 2.35  # só no Linux
 ```
 
-Use `--no-sync` para que o `uv run` não ressincronize o ambiente antes de executar. Só o `fetch-ffmpeg` usa a rede. O teste de fumaça não usa a rede nem baixa mídia: ele testa o FFmpeg embutido com vídeo e áudio sintéticos.
+Use `--no-sync` para que o `uv run` não ressincronize o ambiente antes de executar. Só o `fetch-ffmpeg` usa a rede. O teste de fumaça não usa a rede nem baixa mídia: ele testa o FFmpeg embutido com vídeo e áudio sintéticos e roda os scripts do YouTube no Deno embutido com um exemplo local.
 
 ## Processo de release
 
@@ -142,6 +148,10 @@ A versão do FFmpeg embutido está fixada em `packaging/ffmpeg.toml` (tag, nomes
 3. Atualize `packaging/THIRD_PARTY_NOTICES.md` (um teste falha se ele divergir dos valores fixados) e, se mudarem, os textos em `packaging/licenses/`.
 
 O build fixado atual deve deixar de existir por volta de novembro de 2028.
+
+### Atualizar o yt-dlp, o Deno e o yt-dlp-ejs
+
+As três versões andam juntas: ao atualizar o yt-dlp, ajuste `yt-dlp-ejs` (dependência do programa) e `deno` (grupo `build`) para as versões que o novo yt-dlp fixa (um teste falha se divergirem) e atualize `packaging/THIRD_PARTY_NOTICES.md` e os textos em `packaging/licenses/`.
 
 ### Publicar uma versão
 

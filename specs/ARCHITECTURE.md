@@ -39,7 +39,7 @@ The system is responsible for:
 
 The system delegates media extraction and downloading to an external engine.
 
-The system does not implement its own platform extractors.
+The system does not implement its own platform extractors. The one exception is a small resolver inside the yt-dlp adapter that turns Reddit short links into post addresses and extracts nothing (F001 FR-009).
 
 ## 4. Layers
 
@@ -233,7 +233,11 @@ Primary extraction and download engine.
 
 Must be encapsulated behind an application-defined port.
 
-The project must pin and manage its Python dependencies using uv and its lockfile.
+The project must pin and manage its Python dependencies using uv and its lockfile. The adapter loads only the Reddit and YouTube extractors, never the generic one (F001 FR-009).
+
+### Deno
+
+JavaScript runtime that yt-dlp uses, with the scripts of `yt-dlp-ejs`, to solve YouTube challenges. Python installations use a Deno installed by the user; the standalone executables include their own (see ADR 006). The program downloads no code at run time.
 
 ### FFmpeg
 
@@ -243,7 +247,7 @@ The application must detect its availability and provide actionable errors.
 
 ### Distribution
 
-The project is also distributed as standalone executables for Linux x86_64 and Windows x86_64, built with PyInstaller from the locked dependencies and published through GitHub Releases (see ADR 004 and `specs/features/003-binary-distribution.md`). PyInstaller is a build-only dependency used by files under `packaging/` and `.github/`; it is not part of the application layers, and nothing in the domain, application, infrastructure or presentation layers imports it. The executables carry a pinned LGPL build of FFmpeg (see ADR 005). Only FFmpeg discovery in the infrastructure layer checks whether the program is frozen: it then prefers the bundled FFmpeg, and the yt-dlp adapter passes its location to the engine. Python installations use the FFmpeg on `PATH`.
+The project is also distributed as standalone executables for Linux x86_64 and Windows x86_64, built with PyInstaller from the locked dependencies and published through GitHub Releases (see ADR 004 and `specs/features/003-binary-distribution.md`). PyInstaller is a build-only dependency used by files under `packaging/` and `.github/`; it is not part of the application layers, and nothing in the domain, application, infrastructure or presentation layers imports it. The executables carry a pinned LGPL build of FFmpeg (see ADR 005) and Deno with the solver scripts (see ADR 006). Only `infrastructure/system/bundle.py` checks whether the program is frozen: the program then prefers the bundled FFmpeg and Deno, and the yt-dlp adapter passes their locations to the engine. Python installations use the FFmpeg and Deno installed on the machine.
 
 ## 10. Testing Strategy
 

@@ -272,7 +272,7 @@ def write_analysis(work_dir: Path, binaries: list[tuple[str, str, str]]) -> None
     table.write_text(repr((binaries,)), encoding="utf-8")
 
 
-def test_glibc_check_covers_the_bundled_ffmpeg(
+def test_glibc_check_covers_the_bundled_programs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ffmpeg = tmp_path / "ffmpeg" / "bin" / "ffmpeg"
@@ -289,13 +289,27 @@ def test_glibc_check_covers_the_bundled_ffmpeg(
     with pytest.raises(SystemExit, match="not part of the analysis"):
         build.check_glibc(tmp_path / "dubilant-exe", tmp_path, "2.35")
 
+    write_analysis(tmp_path, [("ffmpeg/bin/ffmpeg", str(ffmpeg), "BINARY")])
+    with pytest.raises(SystemExit, match="Deno is not part of the analysis"):
+        build.check_glibc(tmp_path / "dubilant-exe", tmp_path, "2.35")
+
+    deno = tmp_path / "deno"
+    deno.write_bytes(b"\x7fELF")
+    bundled_deno = ("deno/deno", str(deno), "BINARY")
+    versions[deno] = "2.38"
+    write_analysis(tmp_path, [("ffmpeg/bin/ffmpeg", str(ffmpeg), "BINARY"), bundled_deno])
+    with pytest.raises(SystemExit, match="deno needs GLIBC_2.38"):
+        build.check_glibc(tmp_path / "dubilant-exe", tmp_path, "2.35")
+
     write_analysis(
         tmp_path,
         [
             ("ffmpeg/bin/ffmpeg", str(ffmpeg), "BINARY"),
             ("libmvec.so.1", str(host_library), "BINARY"),
+            bundled_deno,
         ],
     )
+    del versions[deno]
     with pytest.raises(SystemExit, match="ffmpeg needs GLIBC_2.36") as failure:
         build.check_glibc(tmp_path / "dubilant-exe", tmp_path, "2.35")
     assert "libmvec" not in str(failure.value)
@@ -304,7 +318,9 @@ def test_glibc_check_covers_the_bundled_ffmpeg(
     extension.write_bytes(b"\x7fELF")
     versions = {extension: "2.37"}
     bundled = ("ffmpeg/bin/ffmpeg", str(ffmpeg), "BINARY")
-    write_analysis(tmp_path, [bundled, ("_rust.abi3.so", str(extension), "EXTENSION")])
+    write_analysis(
+        tmp_path, [bundled, bundled_deno, ("_rust.abi3.so", str(extension), "EXTENSION")]
+    )
     with pytest.raises(SystemExit, match="_rust.abi3.so needs GLIBC_2.37"):
         build.check_glibc(tmp_path / "dubilant-exe", tmp_path, "2.35")
 
@@ -335,7 +351,7 @@ def test_build_verifies_the_archive_before_extracting_it(
         build.build(tmp_path / "dist", tmp_path / "work", "ignore", tmp_path)
 
 
-def test_build_adds_filters_and_checks_the_bundled_ffmpeg(
+def test_build_adds_filters_and_checks_the_bundled_programs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     program = tmp_path / "work" / "ffmpeg" / "bin" / "ffmpeg"
@@ -345,6 +361,8 @@ def test_build_adds_filters_and_checks_the_bundled_ffmpeg(
     monkeypatch.setattr(build, "ffmpeg_pin", lambda label: pin)
     monkeypatch.setattr(build, "verify_ffmpeg_archive", lambda archive, sha256: None)
     monkeypatch.setattr(build, "extract_ffmpeg", lambda *args: [program, library])
+    deno = tmp_path / "venv" / "bin" / "deno"
+    monkeypatch.setattr(build, "find_deno", lambda: deno)
     commands: list[list[str]] = []
     checked: list[tuple[list[str], set[str]]] = []
     name = "dubilant.exe" if sys.platform == "win32" else "dubilant"
@@ -362,7 +380,7 @@ def test_build_adds_filters_and_checks_the_bundled_ffmpeg(
     monkeypatch.setattr(build.subprocess, "run", fake_run)
     monkeypatch.setattr(
         build,
-        "check_bundled_ffmpeg",
+        "check_bundle",
         lambda executable, expected, libraries: checked.append((expected, libraries)),
     )
 
@@ -370,9 +388,11 @@ def test_build_adds_filters_and_checks_the_bundled_ffmpeg(
 
     assert f"{program}{os.pathsep}ffmpeg/bin" in commands[0]
     assert f"{library}{os.pathsep}ffmpeg/lib" in commands[0]
+    assert f"{deno}{os.pathsep}deno" in commands[0]
     spec = (tmp_path / "work" / "dubilant.spec").read_text()
     assert "'libavcodec.so.7'" in spec and "'libmvec.so.1'" in spec
-    assert checked == [(["ffmpeg/bin/ffmpeg", "ffmpeg/lib/libavcodec.so.7"], {"libavcodec.so.7"})]
+    programs = ["ffmpeg/bin/ffmpeg", "ffmpeg/lib/libavcodec.so.7", "deno/deno"]
+    assert checked == [(programs, {"libavcodec.so.7"})]
 
 
 @pytest.mark.parametrize(("arguments", "runs_selftest"), [([], True), (["--help"], False)])
@@ -383,9 +403,10 @@ def test_entry_point_runs_the_self_test_only_without_arguments(
     runs_selftest: bool,
 ) -> None:
     calls: list[str] = []
-    selftest = ModuleType("ffmpeg_selftest")
-    selftest.__dict__["run"] = lambda directory: calls.append("selftest") or 0
-    monkeypatch.setitem(sys.modules, "ffmpeg_selftest", selftest)
+    for name in ("ffmpeg_selftest", "javascript_selftest"):
+        selftest = ModuleType(name)
+        selftest.__dict__["run"] = lambda directory, name=name: calls.append(name) or 0
+        monkeypatch.setitem(sys.modules, name, selftest)
     monkeypatch.setattr(cli, "app", lambda **kwargs: calls.append("cli"))
     monkeypatch.setattr(sys, "argv", ["dubilant", *arguments])
     monkeypatch.setenv(build.SELFTEST_VARIABLE, str(tmp_path))
@@ -395,7 +416,8 @@ def test_entry_point_runs_the_self_test_only_without_arguments(
     except SystemExit as error:
         assert error.code == 0
 
-    assert calls == (["selftest"] if runs_selftest else ["cli"])
+    selftests = ["ffmpeg_selftest", "javascript_selftest"]
+    assert calls == (selftests if runs_selftest else ["cli"])
 
 
 def test_ci_fetches_ffmpeg_before_building() -> None:
@@ -441,6 +463,47 @@ def test_package_ships_the_license_notices(tmp_path: Path) -> None:
     stem = names[0].split("/")[0]
     for name in ("THIRD_PARTY_NOTICES.md", "licenses/LGPL-3.0.txt", "licenses/GPL-3.0.txt"):
         assert f"{stem}/{name}" in names
+    for name in ("Deno", "V8", "ICU", "yt-dlp-ejs"):
+        assert f"{stem}/licenses/{name}-LICENSE.txt" in names
+    assert f"{stem}/licenses/Apache-2.0.txt" in names
+
+
+def test_bundle_check_requires_the_solver_scripts() -> None:
+    build.check_solver_scripts([name.replace("/", "\\") for name in build.SOLVER_SCRIPTS])
+    with pytest.raises(SystemExit, match="lib.min.js"):
+        build.check_solver_scripts(build.SOLVER_SCRIPTS[:1])
+
+
+def test_find_deno_refuses_a_deno_that_is_not_the_locked_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = ModuleType("deno")
+    package.__dict__["find_deno_bin"] = lambda: str(tmp_path / "deno")
+    monkeypatch.setitem(sys.modules, "deno", package)
+    monkeypatch.setattr(build.importlib.metadata, "version", lambda name: "2.9.8")
+
+    def reports(version: str) -> None:
+        output = f"deno {version} (stable, release)\n"
+        monkeypatch.setattr(
+            build.subprocess,
+            "run",
+            lambda command, **kwargs: subprocess.CompletedProcess(command, 0, output, ""),
+        )
+
+    reports("2.9.8")
+    assert build.find_deno() == tmp_path / "deno"
+    reports("2.9.80")
+    with pytest.raises(SystemExit, match="not the locked deno 2.9.8"):
+        build.find_deno()
+
+
+def test_notices_name_the_locked_deno_and_solver_versions() -> None:
+    notices = (ROOT / "packaging" / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    with (ROOT / "uv.lock").open("rb") as file:
+        locked = {package["name"]: package["version"] for package in tomllib.load(file)["package"]}
+
+    assert f"Deno {locked['deno']}" in notices
+    assert f"yt-dlp-ejs {locked['yt-dlp-ejs']}" in notices
 
 
 def test_ffmpeg_pins_are_exact_lgpl_builds_documented_in_the_notices() -> None:
@@ -459,3 +522,44 @@ def test_ffmpeg_pins_are_exact_lgpl_builds_documented_in_the_notices() -> None:
         assert len(pin.sha256) == 64
         assert pin.asset in notices
         assert pin.sha256 in notices
+
+
+def test_check_bundle_requires_the_solver_scripts(monkeypatch: pytest.MonkeyPatch) -> None:
+    contents = {"deno/deno": ("", "", "", "", "b")}
+
+    class Reader:
+        def __init__(self, path: str) -> None:
+            self.toc = contents
+
+    readers = ModuleType("PyInstaller.archive.readers")
+    readers.__dict__["CArchiveReader"] = Reader
+    monkeypatch.setitem(sys.modules, "PyInstaller.archive.readers", readers)
+
+    with pytest.raises(SystemExit, match="Solver scripts missing"):
+        build.check_bundle(Path("dubilant"), ["deno/deno"], set())
+
+
+@pytest.mark.parametrize("missing", ["FFmpeg", "JavaScript"])
+def test_smoke_fails_without_the_proof_of_each_self_test(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    proofs = [f"{name} self-test passed" for name in ("FFmpeg", "JavaScript") if name != missing]
+
+    def fake_run_executable(
+        executable: Path, *args: str, extra_environment: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        if extra_environment is not None:
+            return subprocess.CompletedProcess(args, 0, "\n".join(proofs), "")
+        if args == ("--version",):
+            return subprocess.CompletedProcess(args, 0, "dubilant 1.0.0\n", "")
+        if args == ("--help",):
+            text = "Usage: dubilant " + " ".join(build.EXPECTED_COMMANDS)
+            return subprocess.CompletedProcess(args, 0, text, "")
+        return subprocess.CompletedProcess(args, 1 if "inspect" in args else 0, "", "")
+
+    monkeypatch.setattr(build, "run_executable", fake_run_executable)
+    monkeypatch.setattr(build, "project_version", lambda: "1.0.0")
+    name = "bundled FFmpeg" if missing == "FFmpeg" else "bundled Deno"
+
+    with pytest.raises(SystemExit, match=f"Smoke test failed: {name}"):
+        build.smoke(Path("dubilant"))
