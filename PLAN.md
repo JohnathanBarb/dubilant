@@ -231,6 +231,12 @@ Binary distribution and release (F003, ADR 004):
 - [ ] Configure the `RELEASE_DEPLOY_KEY` deploy key and its bypass on `main` (repository owner); confirm the bypass option exists on github.com.
 - [ ] Publish the first release `1.0.0` through the Release workflow with `version: 1.0.0`.
 
+Next tasks (deferred; not started, to be done after the items above):
+
+- [ ] Add a source-code install channel without PyPI (`uv tool install git+https://github.com/JohnathanBarb/dubilant@vX.Y.Z`, local `uv tool install .`, optional `browser-cookies` extra on Linux): a README section and a line in F003 recording the channel. No source or architecture change. Note: this path resolves dependencies from the `pyproject.toml` ranges, not from `uv.lock`.
+- Decision (user): continue with the standalone binary; source install, if added, only complements it.
+- [ ] Obtain independent QA and code review of the `glibc` subcommand in `packaging/build.py` (written after the F003 approvals).
+
 Acceptance criteria:
 
 A user can install, understand and operate dubilant using the README.
