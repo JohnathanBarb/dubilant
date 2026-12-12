@@ -1,3 +1,4 @@
+import tomllib
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -86,8 +87,10 @@ def test_help_lists_feature_commands() -> None:
 def test_version_displays_package_version() -> None:
     result = runner.invoke(cli.app, ["--version"])
 
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    expected = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
     assert result.exit_code == 0
-    assert result.stdout.strip() == "dubilant 0.1.0"
+    assert result.stdout.strip() == f"dubilant {expected}"
 
 
 def test_inspect_displays_normalized_metadata_and_formats(monkeypatch) -> None:
