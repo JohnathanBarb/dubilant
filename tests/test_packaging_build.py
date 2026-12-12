@@ -93,9 +93,11 @@ def test_run_executable_passes_the_plain_environment_to_the_subprocess(
 
     monkeypatch.setattr(build.subprocess, "run", fake_run)
 
-    build.run_executable(Path("/fake/dubilant"), "--help")
+    executable = Path("fake") / "dubilant"
 
-    assert captured["command"] == ["/fake/dubilant", "--help"]
+    build.run_executable(executable, "--help")
+
+    assert captured["command"] == [str(executable), "--help"]
     for name in ("GITHUB_ACTIONS", "FORCE_COLOR", "PY_COLORS"):
         assert name not in captured["env"]
     assert captured["env"]["NO_COLOR"] == "1"
