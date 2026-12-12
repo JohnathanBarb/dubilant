@@ -219,6 +219,18 @@ Tasks:
 - [ ] Review project specifications.
 - [ ] Prepare initial release.
 
+Binary distribution and release (F003, ADR 004):
+
+- [x] Approve and record `specs/features/003-binary-distribution.md` and ADR 004.
+- [x] Add the `build` dependency group (PyInstaller) and a test that keeps it out of the default environment.
+- [x] Add `packaging/` entry point and build/smoke/package script; build, smoke-test and package the Linux binary locally, including `secretstorage`.
+- [x] Write `ci.yml`, `checks.yml`, `build-binaries.yml`, `release.yml` and Dependabot config for actions; validate YAML and exercise the version, commit, tag and atomic-push logic locally.
+- [x] Document binary installation and the release process (including deploy key setup) in the README.
+- [x] Obtain independent QA and code review of the distribution changes.
+- [ ] Run CI on GitHub: tests on Ubuntu and Windows, lint/types, and the Linux (`ubuntu-22.04`) and Windows binary builds with smoke tests.
+- [ ] Configure the `RELEASE_DEPLOY_KEY` deploy key and its bypass on `main` (repository owner); confirm the bypass option exists on github.com.
+- [ ] Publish the first release `1.0.0` through the Release workflow with `version: 1.0.0`.
+
 Acceptance criteria:
 
 A user can install, understand and operate dubilant using the README.
@@ -274,7 +286,7 @@ Each feature requires an approved specification before implementation.
 
 Current phase: Phase 09 — Documentation and Release.
 
-Current task: Complete Phase 09 documentation and initial release tasks after F002 implementation.
+Current task: Complete Phase 09: validate the binary distribution workflows on GitHub, configure the release deploy key, and publish release 1.0.0.
 
 Blockers: None.
 

@@ -241,6 +241,10 @@ Optional external executable for operations requiring media processing or mergin
 
 The application must detect its availability and provide actionable errors.
 
+### Distribution
+
+The project is also distributed as standalone executables for Linux x86_64 and Windows x86_64, built with PyInstaller from the locked dependencies and published through GitHub Releases (see ADR 004 and `specs/features/003-binary-distribution.md`). PyInstaller is a build-only dependency used by files under `packaging/` and `.github/`; it is not part of the application layers, and nothing in the domain, application, infrastructure or presentation layers depends on it. FFmpeg is not bundled.
+
 ## 10. Testing Strategy
 
 ### Unit tests

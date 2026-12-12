@@ -1,0 +1,211 @@
+name: Release
+
+# Manual release: computes the version, runs every gate, builds and smoke-tests
+# both binaries, and only then commits "Release vX.Y.Z", tags it and publishes
+# a GitHub Release. If anything fails before the publish job, nothing is published.
+#
+# Pushing to the protected main branch uses the RELEASE_DEPLOY_KEY deploy key
+# (write access, allowed to bypass the branch ruleset). See README, "Processo de release".
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump. Ignored when "version" is set.
+        type: choice
+        required: true
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+          - current
+      version:
+        description: "Optional explicit version X.Y.Z (for example 1.0.0). Takes precedence over bump."
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  UV_PYTHON: "3.13"
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      base_sha: ${{ steps.version.outputs.base_sha }}
+    steps:
+      - name: Require main branch and deploy key
+        env:
+          REF: ${{ github.ref }}
+          HAS_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY != '' }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow from the main branch (got $REF)."
+            exit 1
+          fi
+          if [ "$HAS_DEPLOY_KEY" != "true" ]; then
+            echo "::error::Repository secret RELEASE_DEPLOY_KEY is not set. See README, 'Processo de release'."
+            exit 1
+          fi
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Compute version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [ -n "$VERSION_INPUT" ]; then
+            if ! [[ "$VERSION_INPUT" =~ $semver ]]; then
+              echo "::error::version must be strict semver X.Y.Z (got '$VERSION_INPUT')."
+              exit 1
+            fi
+            new_version="$VERSION_INPUT"
+          else
+            case "$BUMP" in
+              current) new_version="$(uv version --short)" ;;
+              patch | minor | major) new_version="$(uv version --bump "$BUMP" --dry-run --short)" ;;
+              *)
+                echo "::error::Unknown bump '$BUMP'."
+                exit 1
+                ;;
+            esac
+          fi
+          if ! [[ "$new_version" =~ $semver ]]; then
+            echo "::error::Computed version '$new_version' is not strict semver X.Y.Z."
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$new_version" > /dev/null; then
+            echo "::error::Tag v$new_version already exists."
+            exit 1
+          fi
+          echo "Releasing version $new_version"
+          echo "version=$new_version" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  checks:
+    name: Checks
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+    with:
+      ref: ${{ needs.prepare.outputs.base_sha }}
+
+  binaries:
+    name: Binaries
+    needs: [prepare, checks]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-binaries.yml
+    with:
+      ref: ${{ needs.prepare.outputs.base_sha }}
+      version: ${{ needs.prepare.outputs.version }}
+
+  publish:
+    name: Publish
+    needs: [prepare, checks, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Only this job keeps credentials: the deploy key is used to push the bump commit and tag.
+      - name: Check out base commit with deploy key
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.base_sha }}
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Download release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: release
+      - name: Verify checksums
+        working-directory: release
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          test -f "dubilant-$RELEASE_VERSION-linux-x86_64.tar.gz"
+          test -f "dubilant-$RELEASE_VERSION-windows-x86_64.zip"
+      - name: Apply version and check that only the version changed
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          uv version --no-sync "$RELEASE_VERSION"
+          test "$(uv version --short)" = "$RELEASE_VERSION"
+          changed="$(git diff --numstat | awk '{print $3 ":" $1 "+" $2 "-"}' | sort | tr '\n' ' ')"
+          echo "Changed files: ${changed:-none}"
+          if [ -n "$changed" ] && [ "$changed" != "pyproject.toml:1+1- uv.lock:1+1- " ]; then
+            echo "::error::Version bump changed more than the version lines of pyproject.toml and uv.lock."
+            exit 1
+          fi
+      - name: Commit and tag
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            git add pyproject.toml uv.lock
+            git commit -m "Release v$RELEASE_VERSION"
+            echo "RELEASE_COMMIT=1" >> "$GITHUB_ENV"
+          else
+            echo "Version already $RELEASE_VERSION; tagging the base commit without a new commit."
+          fi
+          git tag -a "v$RELEASE_VERSION" -m "Release v$RELEASE_VERSION"
+      - name: Push commit and tag atomically
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "${RELEASE_COMMIT:-0}" = "1" ]; then
+            git push --atomic origin HEAD:refs/heads/main "refs/tags/v$RELEASE_VERSION"
+          else
+            git push origin "refs/tags/v$RELEASE_VERSION"
+          fi
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release create "v$RELEASE_VERSION" \
+            "release/dubilant-$RELEASE_VERSION-linux-x86_64.tar.gz" \
+            "release/dubilant-$RELEASE_VERSION-windows-x86_64.zip" \
+            release/SHA256SUMS \
+            --verify-tag \
+            --title "dubilant v$RELEASE_VERSION" \
+            --generate-notes

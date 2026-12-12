@@ -223,3 +223,6 @@ __marimo__/
 .streamlit/secrets.toml
 
 .pyrefly/
+
+# Release artifacts built by packaging/build.py
+release/

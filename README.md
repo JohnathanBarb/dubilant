@@ -39,6 +39,43 @@ Princípios
 - Arquitetura simples e extensível.
 - Tratamento consistente de erros.
 
+## Instalação do binário
+
+Cada [release](https://github.com/JohnathanBarb/dubilant/releases) publica binários que não exigem Python nem uv:
+
+- `dubilant-X.Y.Z-linux-x86_64.tar.gz` (Linux x86_64, glibc 2.35 ou mais nova, por exemplo Ubuntu 22.04 ou posterior)
+- `dubilant-X.Y.Z-windows-x86_64.zip` (Windows x86_64)
+- `SHA256SUMS`
+
+Confira a integridade antes de usar, com os três arquivos baixados na mesma pasta:
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing   # Linux
+```
+
+```powershell
+# Windows: compare o hash com a linha correspondente em SHA256SUMS
+Get-FileHash .\dubilant-X.Y.Z-windows-x86_64.zip -Algorithm SHA256
+```
+
+Linux:
+
+```bash
+tar -xzf dubilant-X.Y.Z-linux-x86_64.tar.gz
+./dubilant-X.Y.Z-linux-x86_64/dubilant --version
+```
+
+Windows: extraia o `.zip` e execute `dubilant.exe` em um terminal. Em ambos os casos, coloque a pasta extraída no `PATH` se quiser chamar `dubilant` de qualquer lugar.
+
+Observações:
+
+- **FFmpeg não vem no pacote.** Instale pelo gerenciador de pacotes do sistema e deixe o executável no `PATH`. Ele só é necessário para áudio e para juntar streams de vídeo e áudio.
+- **Windows e SmartScreen:** o binário ainda não é assinado digitalmente, então o Windows SmartScreen pode avisar sobre um aplicativo não reconhecido, e alguns antivírus podem marcá-lo como suspeito. Confira o SHA256 antes de executar.
+- **Linux e `/tmp`:** o executável extrai arquivos temporários ao iniciar. Se `/tmp` estiver montado com `noexec`, defina outro diretório, por exemplo `TMPDIR="$HOME/.cache/dubilant-tmp" ./dubilant ...` (o diretório precisa existir).
+- **Cookies de navegador no Linux:** o binário Linux já inclui `secretstorage`. O binário Windows não inclui.
+- **Versão do yt-dlp:** o yt-dlp fica embutido no binário. Quando um site mudar, atualize para o release mais recente.
+- macOS e arm64 não têm binário.
+
 ## Desenvolvimento
 
 Requisitos: Python 3.13 ou superior e [uv](https://docs.astral.sh/uv/).
@@ -51,3 +88,57 @@ uv run dubilant --version
 
 FFmpeg é um executável externo. Não é necessário para instalar o programa, inspecionar mídia ou listar formatos; downloads somente de áudio e combinações de streams de vídeo podem exigir FFmpeg.
 
+Verificações antes de abrir um pull request:
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run pyrefly check
+uv run pytest
+```
+
+### Gerar o binário localmente
+
+O PyInstaller fica no grupo de dependências `build`, que o `uv sync` padrão não instala:
+
+```bash
+uv sync --locked --group build --extra browser-cookies   # Linux (sem --extra no Windows)
+uv run --no-sync python packaging/build.py build --dist-dir dist --work-dir build
+uv run --no-sync python packaging/build.py smoke dist/dubilant
+uv run --no-sync python packaging/build.py package dist/dubilant --out-dir release
+uv run --no-sync python packaging/build.py glibc dist/dubilant --max 2.35  # só no Linux
+```
+
+Use `--no-sync` para que o `uv run` não ressincronize o ambiente antes de executar. O teste de fumaça não usa a rede nem baixa mídia.
+
+## Processo de release
+
+Os workflows ficam em `.github/workflows/`: `ci.yml` (testes, Ruff e Pyrefly em PRs e na `main`, mais o build dos binários), `build-binaries.yml` e `checks.yml` (reutilizados) e `release.yml` (publicação manual). A especificação está em `specs/features/003-binary-distribution.md`.
+
+### Configuração única (feita pelo dono do repositório)
+
+O release envia o commit de versão e a tag diretamente para a `main`, que é protegida. Para isso o workflow usa uma deploy key, e não o `GITHUB_TOKEN` padrão. Nenhuma chave é guardada no repositório.
+
+1. Gere um par de chaves ed25519 sem senha, fora do repositório:
+
+   ```bash
+   ssh-keygen -t ed25519 -N "" -C "dubilant-release" -f dubilant_release_key
+   ```
+
+2. Em **Settings → Deploy keys → Add deploy key**, cole o conteúdo de `dubilant_release_key.pub` e marque **Allow write access**.
+3. Em **Settings → Secrets and variables → Actions → New repository secret**, crie `RELEASE_DEPLOY_KEY` com o conteúdo completo do arquivo privado `dubilant_release_key`.
+4. Apague os dois arquivos locais da chave.
+5. Em **Settings → Rules → Rulesets**, edite o ruleset da `main` e adicione a deploy key à lista de bypass. Se existir um ruleset de tags para `v*`, faça o mesmo nele.
+
+Atenção: a documentação do GitHub consultada lista "Deploy keys" como ator de bypass de rulesets apenas no GitHub Enterprise Server. Esta opção ainda não foi verificada no github.com para este repositório. Se ela não aparecer na lista de bypass, o plano precisa mudar (por exemplo, para um GitHub App com permissão de bypass). Avise antes do primeiro release.
+
+### Publicar uma versão
+
+Em **Actions → Release → Run workflow**, na branch `main`:
+
+- `bump`: `patch`, `minor`, `major` ou `current` (publica a versão atual sem alterá-la).
+- `version` (opcional): versão explícita `X.Y.Z`, sem prefixo `v`; tem precedência sobre `bump`. A primeira release é `1.0.0`, então use `version: 1.0.0`.
+
+O workflow calcula a versão, falha se a tag `vX.Y.Z` já existir, roda os testes e a verificação de qualidade, gera e testa os binários nos dois sistemas e só então cria o commit `Release vX.Y.Z` (apenas `pyproject.toml` e `uv.lock`), a tag anotada `vX.Y.Z` (enviados juntos por `git push --atomic`) e o GitHub Release com os dois pacotes e `SHA256SUMS`. Se algo falhar antes da publicação, nada é commitado, marcado ou publicado. Se a `main` receber outro commit durante a execução, o envio é recusado e nada é publicado: rode o workflow de novo.
+
+Se a falha ocorrer só ao criar o GitHub Release (depois do envio do commit e da tag), o commit e a tag já existem. Nesse caso, crie o release manualmente a partir dos artefatos `release-assets` da execução ou apague a tag e repita o processo.
