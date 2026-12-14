@@ -8,6 +8,7 @@ import contextlib
 import gc
 import os
 import threading
+import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from time import monotonic, sleep
@@ -175,15 +176,31 @@ class Harness:
         self.window.download_button.invoke()
 
 
+def start_tk() -> tkinter.Tk:
+    """Create a Tk interpreter, trying again where the window tests are mandatory.
+
+    On the Windows CI runner Tk now and then fails to read one of its own script files
+    while starting, although the file is there and other tests start Tk normally.
+    """
+    attempts = 3 if os.environ.get("DUBILANT_REQUIRE_GUI_TESTS") == "1" else 1
+    for _ in range(attempts - 1):
+        try:
+            return tkinter.Tk()
+        except tkinter.TclError as error:
+            warnings.warn(f"Tk did not start, trying again: {error}", stacklevel=2)
+            sleep(0.5)
+    return tkinter.Tk()
+
+
 @pytest.fixture
 def root() -> Iterator[tkinter.Tk]:
     # Tk variables of an earlier window must be finalized here, not on a worker thread.
     gc.collect()
     try:
-        tk_root = tkinter.Tk()
+        tk_root = start_tk()
     except tkinter.TclError as error:
         if os.environ.get("DUBILANT_REQUIRE_GUI_TESTS") == "1":
-            pytest.fail(f"The window tests need a display: {error}")
+            pytest.fail(f"Tk could not start (the window tests need a display): {error}")
         pytest.skip(f"No display: {error}")
     tk_root.withdraw()
     yield tk_root
