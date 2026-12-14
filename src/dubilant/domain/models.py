@@ -10,7 +10,20 @@ from pydantic import BaseModel, ConfigDict, Field
 from dubilant.domain.errors import InvalidDownloadOptions
 from dubilant.domain.platforms import validate_media_url
 
-_QUALITY_PATTERN = re.compile(r"^(?:best|(?:144|240|360|480|720|1080|1440|2160|4320)p)$")
+# The accepted video qualities, shared by validation and by the window's list.
+QUALITY_CHOICES: tuple[str, ...] = (
+    "best",
+    "144p",
+    "240p",
+    "360p",
+    "480p",
+    "720p",
+    "1080p",
+    "1440p",
+    "2160p",
+    "4320p",
+)
+_QUALITY_PATTERN = re.compile("|".join(re.escape(choice) for choice in QUALITY_CHOICES))
 _AUDIO_EXTENSION_PATTERN = re.compile(r"^[a-zA-Z0-9]{1,10}$")
 
 
@@ -69,8 +82,7 @@ class DownloadRequest:
         validate_media_url(self.url)
         if _QUALITY_PATTERN.fullmatch(self.quality) is None:
             raise InvalidDownloadOptions(
-                "Quality must be 'best' or one of 144p, 240p, 360p, 480p, 720p, "
-                "1080p, 1440p, 2160p, 4320p."
+                f"Quality must be 'best' or one of {', '.join(QUALITY_CHOICES[1:])}."
             )
         if _AUDIO_EXTENSION_PATTERN.fullmatch(self.audio_format) is None:
             raise InvalidDownloadOptions(

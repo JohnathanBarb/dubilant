@@ -126,7 +126,7 @@ Responsibilities:
 
 ### 4.4 Presentation
 
-Contains CLI commands implemented using Typer.
+Contains CLI commands implemented using Typer, and the desktop window built with Tkinter (see ADR 007 and `specs/features/004-graphical-interface.md`).
 
 Initial commands:
 
@@ -134,6 +134,8 @@ Initial commands:
 - `inspect`
 - `formats`
 - `version`
+
+The `gui` command opens the window, which lives in `presentation/gui/` and calls the same use cases as the CLI, through `presentation/bootstrap.py`. `tkinter` is imported only there, and only when the window is started. Each use case of the window runs on one background thread at a time; only the Tk thread touches widgets.
 
 Responsibilities:
 
@@ -160,6 +162,7 @@ Responsibilities:
 - List available formats.
 - Download media.
 - Report download progress.
+- Stop a download when the caller asks for it (cancellation, ADR 007).
 
 The port must use application-owned request and result types.
 
@@ -204,6 +207,7 @@ Initial categories:
 - Insufficient storage.
 - Missing external dependency.
 - Download failure.
+- Cancelled by the user.
 
 Infrastructure-specific exceptions must not leak into the CLI.
 

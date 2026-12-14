@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from dubilant.presentation import cli
+from dubilant.presentation.gui import app as gui_app
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -430,14 +431,17 @@ def test_smoke_runs_the_self_test_with_nothing_on_path(monkeypatch: pytest.Monke
     selftest_environments: list[dict[str, str]] = []
 
     def fake_run_executable(
-        executable: Path, *args: str, extra_environment: dict[str, str] | None = None
+        executable: Path,
+        *args: str,
+        extra_environment: dict[str, str] | None = None,
+        without: tuple[str, ...] = (),
     ) -> subprocess.CompletedProcess[str]:
-        if extra_environment is not None:
+        if extra_environment is not None and build.SELFTEST_VARIABLE in extra_environment:
             assert list(Path(extra_environment["PATH"]).iterdir()) == []
             selftest_environments.append(extra_environment)
             return subprocess.CompletedProcess([], 1, "", "no FFmpeg")
         stdout = f"dubilant {build.project_version()}" if args == ("--version",) else ""
-        return subprocess.CompletedProcess([], 1 if args[0] == "inspect" else 0, stdout, "")
+        return subprocess.CompletedProcess([], 1 if "inspect" in args else 0, stdout, "")
 
     monkeypatch.setattr(build, "run_executable", fake_run_executable)
 
@@ -451,6 +455,7 @@ def test_smoke_runs_the_self_test_with_nothing_on_path(monkeypatch: pytest.Monke
 def test_package_ships_the_license_notices(tmp_path: Path) -> None:
     executable = tmp_path / "dubilant"
     executable.write_bytes(b"binary")
+    (tmp_path / build.LAUNCHER_NAME).write_bytes(b"launcher")
 
     archive = build.package(executable, tmp_path / "release")
 
@@ -546,7 +551,10 @@ def test_smoke_fails_without_the_proof_of_each_self_test(
     proofs = [f"{name} self-test passed" for name in ("FFmpeg", "JavaScript") if name != missing]
 
     def fake_run_executable(
-        executable: Path, *args: str, extra_environment: dict[str, str] | None = None
+        executable: Path,
+        *args: str,
+        extra_environment: dict[str, str] | None = None,
+        without: tuple[str, ...] = (),
     ) -> subprocess.CompletedProcess[str]:
         if extra_environment is not None:
             return subprocess.CompletedProcess(args, 0, "\n".join(proofs), "")
@@ -563,3 +571,265 @@ def test_smoke_fails_without_the_proof_of_each_self_test(
 
     with pytest.raises(SystemExit, match=f"Smoke test failed: {name}"):
         build.smoke(Path("dubilant"))
+
+
+def load_packaging_module(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        f"dubilant_packaging_{name}", ROOT / "packaging" / f"{name}.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    ("arguments", "variables", "expected"),
+    [
+        ([], {}, ["cli:['gui']"]),
+        ([], {"_DUBILANT_GUI_SELFTEST": "1"}, ["gui_selftest"]),
+        # The Windows launcher passes 'gui'; its smoke check must not open a real window.
+        (["gui"], {"_DUBILANT_GUI_SELFTEST": "1"}, ["gui_selftest"]),
+        (["gui"], {}, ["cli:None"]),
+        (["browsers"], {"_DUBILANT_GUI_SELFTEST": "1"}, ["cli:None"]),
+    ],
+)
+def test_entry_point_opens_the_window_or_tests_it(
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: list[str],
+    variables: dict[str, str],
+    expected: list[str],
+) -> None:
+    calls: list[str] = []
+    selftest = ModuleType("gui_selftest")
+    selftest.__dict__["run"] = lambda: calls.append("gui_selftest") or 0
+    monkeypatch.setitem(sys.modules, "gui_selftest", selftest)
+    monkeypatch.setattr(cli, "app", lambda **kwargs: calls.append(f"cli:{kwargs.get('args')}"))
+    monkeypatch.setattr(sys, "argv", ["dubilant", *arguments])
+    monkeypatch.delenv(build.SELFTEST_VARIABLE, raising=False)
+    monkeypatch.delenv(build.GUI_SELFTEST_VARIABLE, raising=False)
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+
+    try:
+        runpy.run_path(str(ROOT / "packaging" / "pyinstaller_entry.py"))
+    except SystemExit as error:
+        assert error.code == 0
+
+    assert calls == expected
+
+
+def test_launcher_and_smoke_use_the_same_names_as_the_program() -> None:
+    launcher = load_packaging_module("gui_launcher")
+
+    assert launcher.SELFTEST_VARIABLE == build.GUI_SELFTEST_VARIABLE
+    assert build.NO_DISPLAY_LINE == gui_app.NO_DISPLAY
+
+
+@pytest.mark.parametrize(("selftest", "exit_code"), [(False, 0), (True, 7)])
+def test_launcher_starts_only_the_sibling_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selftest: bool, exit_code: int
+) -> None:
+    launcher = load_packaging_module("gui_launcher")
+    program = tmp_path / "dubilant.exe"
+    program.write_bytes(b"binary")
+    monkeypatch.setattr(launcher.sys, "executable", str(tmp_path / "dubilant-gui.exe"))
+    started: list[tuple[list[str], dict[str, Any]]] = []
+
+    class FakeProcess:
+        def __init__(self, command: list[str], **kwargs: Any) -> None:
+            started.append((command, kwargs))
+
+        def wait(self, timeout: float) -> int:
+            return 7
+
+    monkeypatch.setattr(launcher.subprocess, "Popen", FakeProcess)
+    if selftest:
+        monkeypatch.setenv(launcher.SELFTEST_VARIABLE, "1")
+    else:
+        monkeypatch.delenv(launcher.SELFTEST_VARIABLE, raising=False)
+
+    assert launcher.main() == exit_code
+
+    command, options = started[0]
+    assert command == [str(program), "gui"]
+    assert "shell" not in options
+    assert options["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+
+
+def test_launcher_without_the_program_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launcher = load_packaging_module("gui_launcher")
+    monkeypatch.setattr(launcher.sys, "executable", str(tmp_path / "dubilant-gui.exe"))
+    messages: list[str] = []
+    monkeypatch.setattr(launcher, "show_message", messages.append)
+
+    assert launcher.main() == 1
+    assert messages == [launcher.MISSING_PROGRAM]
+
+
+TK_BINARIES = [
+    "python3.13/lib-dynload/_tkinter.cpython-313-x86_64-linux-gnu.so",
+    "libtcl9.0.so",
+    "libtcl9tk9.0.so",
+]
+TK_DATA = ["_tcl_data/init.tcl", "_tk_data/tk.tcl"]
+
+
+@pytest.mark.parametrize(
+    "binaries", [TK_BINARIES, ["_tkinter.pyd", "tcl86t.dll", "tk86t.dll"]], ids=["linux", "windows"]
+)
+def test_tk_bundle_check_accepts_both_platforms(binaries: list[str]) -> None:
+    build.check_tk_bundle(binaries, [name.replace("/", "\\") for name in TK_DATA])
+
+
+@pytest.mark.parametrize(
+    ("index", "label"), [(0, "_tkinter"), (1, "Tcl library"), (2, "Tk library")]
+)
+def test_tk_bundle_check_requires_each_library(index: int, label: str) -> None:
+    binaries = [name for position, name in enumerate(TK_BINARIES) if position != index]
+
+    with pytest.raises(SystemExit, match=f"missing from the executable: {label}$"):
+        build.check_tk_bundle(binaries, TK_DATA)
+
+
+def test_tk_bundle_check_requires_the_script_folders() -> None:
+    with pytest.raises(SystemExit, match="_tk_data/tk.tcl"):
+        build.check_tk_bundle(TK_BINARIES, TK_DATA[:1])
+
+
+def write_program(path: Path, subsystem: int) -> None:
+    header = 0x80
+    content = bytearray(header + 4 + 20 + 70)
+    content[:2] = b"MZ"
+    content[0x3C:0x40] = header.to_bytes(4, "little")
+    content[header : header + 4] = b"PE\x00\x00"
+    content[header + 92 : header + 94] = subsystem.to_bytes(2, "little")
+    path.write_bytes(bytes(content))
+
+
+def test_windows_subsystem_is_read_from_the_program_header(tmp_path: Path) -> None:
+    program = tmp_path / "program.exe"
+    write_program(program, 2)
+
+    assert build.windows_subsystem(program) == build.PE_GUI_SUBSYSTEM
+    program.write_bytes(b"\x7fELF")
+    assert build.windows_subsystem(program) is None
+    assert build.windows_subsystem(tmp_path / "missing.exe") is None
+
+
+@pytest.mark.parametrize(
+    ("system", "window_ok", "headless_stderr", "failed"),
+    [
+        ("linux", True, None, None),
+        ("linux", False, None, "bundled Tk builds the window"),
+        ("linux", True, "Traceback", "gui without a display"),
+        ("win32", True, None, None),
+        ("win32", False, None, "bundled Tk builds the window"),
+    ],
+)
+def test_smoke_checks_the_window(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
+    window_ok: bool,
+    headless_stderr: str | None,
+    failed: str | None,
+) -> None:
+    executable = tmp_path / "dubilant"
+    write_program(tmp_path / build.LAUNCHER_NAME, 2)
+    ran: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+
+    def fake_run_executable(
+        target: Path,
+        *args: str,
+        extra_environment: dict[str, str] | None = None,
+        without: tuple[str, ...] = (),
+    ) -> subprocess.CompletedProcess[str]:
+        ran.append((target.name, args, without))
+        variables = extra_environment or {}
+        code, stdout, stderr = 0, "", ""
+        if build.SELFTEST_VARIABLE in variables:
+            stdout = "FFmpeg self-test passed\nJavaScript self-test passed"
+        elif build.GUI_SELFTEST_VARIABLE in variables:
+            code, stdout = (0, "GUI self-test passed") if window_ok else (1, "")
+        elif args == ("--version",):
+            stdout = f"dubilant {build.project_version()}"
+        elif args == ("--help",):
+            stdout = "Usage: dubilant " + " ".join(build.EXPECTED_COMMANDS)
+        elif args == ("gui",):
+            code, stderr = 1, headless_stderr or f"{build.NO_DISPLAY_LINE}\n"
+        elif "inspect" in args:
+            code = 1
+        return subprocess.CompletedProcess([], code, stdout, stderr)
+
+    monkeypatch.setattr(build, "run_executable", fake_run_executable)
+    monkeypatch.setattr(build.sys, "platform", system)
+
+    if failed is None:
+        build.smoke(executable)
+    else:
+        with pytest.raises(SystemExit, match=failed):
+            build.smoke(executable)
+
+    if system == "linux":
+        assert ("dubilant", ("gui",), build.DISPLAY_VARIABLES) in ran
+    else:
+        assert (build.LAUNCHER_NAME, (), ()) in ran
+
+
+def test_windows_build_hides_the_console_and_builds_the_launcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pin = build.FfmpegPin("https://example.invalid/a.zip", "a.zip", "0" * 64)
+    monkeypatch.setattr(build, "platform_label", lambda: "windows-x86_64")
+    monkeypatch.setattr(build, "ffmpeg_pin", lambda label: pin)
+    monkeypatch.setattr(build, "verify_ffmpeg_archive", lambda archive, sha256: None)
+    monkeypatch.setattr(build, "extract_ffmpeg", lambda *args: [])
+    monkeypatch.setattr(build, "find_deno", lambda: tmp_path / "deno.exe")
+    monkeypatch.setattr(build, "check_bundle", lambda *args: None)
+    commands: list[list[str]] = []
+    (tmp_path / "work").mkdir()
+    (tmp_path / "dist").mkdir()
+    for name in ("dubilant", "dubilant.exe", build.LAUNCHER_NAME):
+        (tmp_path / "dist" / name).write_bytes(b"binary")
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        (tmp_path / "work" / "dubilant.spec").write_text("pyz = PYZ(a.pure)\n")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+
+    build.build(tmp_path / "dist", tmp_path / "work", "ignore", tmp_path)
+
+    makespec, _, launcher = commands
+    assert makespec[makespec.index("--hide-console") + 1] == "hide-early"
+    assert "--windowed" in launcher and str(build.LAUNCHER_SCRIPT) in launcher
+
+
+def test_windows_archive_ships_the_launcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = tmp_path / "dubilant.exe"
+    executable.write_bytes(b"binary")
+    (tmp_path / build.LAUNCHER_NAME).write_bytes(b"launcher")
+    monkeypatch.setattr(build, "platform_label", lambda: "windows-x86_64")
+    monkeypatch.setattr(build.sys, "platform", "win32")
+
+    archive = build.package(executable, tmp_path / "release")
+
+    with zipfile.ZipFile(archive) as zip_file:
+        names = [name.split("/", 1)[1] for name in zip_file.namelist()]
+    assert "dubilant.exe" in names and build.LAUNCHER_NAME in names
+
+
+def test_ci_runs_the_window_tests_on_a_display_instead_of_skipping_them() -> None:
+    checks = (ROOT / ".github" / "workflows" / "checks.yml").read_text(encoding="utf-8")
+    binaries = (ROOT / ".github" / "workflows" / "build-binaries.yml").read_text(encoding="utf-8")
+
+    assert checks.count('DUBILANT_REQUIRE_GUI_TESTS: "1"') == 2
+    assert "xvfb-run -a uv run pytest" in checks
+    assert "xvfb-run -a" in binaries
+    assert binaries.index("xvfb-run -a") < binaries.index("build.py smoke")

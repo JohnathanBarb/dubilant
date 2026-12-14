@@ -208,4 +208,5 @@ jobs:
             release/SHA256SUMS \
             --verify-tag \
             --title "dubilant v$RELEASE_VERSION" \
+            --notes "Janela gráfica: no Windows, abra dubilant-gui.exe; no Linux, rode ./dubilant sem argumentos." \
             --generate-notes

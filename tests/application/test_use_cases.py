@@ -1,4 +1,5 @@
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -21,8 +22,9 @@ class FakeDownloader:
         self.formats_url = url
         return (MediaFormat(format_id="18", extension="mp4"),)
 
-    def download(self, request: DownloadRequest, progress=None) -> DownloadResult:
+    def download(self, request: DownloadRequest, progress=None, cancel=None) -> DownloadResult:
         self.downloaded_request = request
+        self.cancel_signal = cancel
         return DownloadResult(path=Path("sample.mp4"))
 
 
@@ -61,3 +63,12 @@ def test_download_use_case_forwards_request_and_progress_callback() -> None:
 
     assert result.path == Path("sample.mp4")
     assert downloader.downloaded_request == request
+
+
+def test_download_use_case_forwards_the_cancel_signal() -> None:
+    downloader = FakeDownloader()
+    cancel = Event()
+
+    DownloadVideo(downloader).execute(DownloadRequest("https://youtu.be/example"), cancel=cancel)
+
+    assert downloader.cancel_signal is cancel

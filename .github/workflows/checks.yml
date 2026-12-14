@@ -39,7 +39,20 @@ jobs:
           enable-cache: false
       - name: Install locked dependencies
         run: uv sync --locked
-      - name: Run tests
+      # The window tests need a display. CI must run them, never skip them:
+      # DUBILANT_REQUIRE_GUI_TESTS turns a missing display into a failure.
+      - name: Install Xvfb (Linux)
+        if: runner.os == 'Linux'
+        run: command -v xvfb-run || { sudo apt-get update && sudo apt-get install --yes xvfb; }
+      - name: Run tests (Linux, on a virtual display)
+        if: runner.os == 'Linux'
+        env:
+          DUBILANT_REQUIRE_GUI_TESTS: "1"
+        run: xvfb-run -a uv run pytest
+      - name: Run tests (Windows)
+        if: runner.os == 'Windows'
+        env:
+          DUBILANT_REQUIRE_GUI_TESTS: "1"
         run: uv run pytest
 
   quality:

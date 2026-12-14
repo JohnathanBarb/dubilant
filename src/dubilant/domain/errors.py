@@ -47,3 +47,7 @@ class OutputDirectoryError(DubilantError):
 
 class OutputAlreadyExists(DubilantError):
     """The resulting output file already exists."""
+
+
+class DownloadCancelled(DubilantError):
+    """The user cancelled the download."""

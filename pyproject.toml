@@ -40,6 +40,9 @@ packages = ["src/dubilant"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "gui: drives the real window and needs a display (required when DUBILANT_REQUIRE_GUI_TESTS=1)",
+]
 
 [tool.ruff]
 target-version = "py313"

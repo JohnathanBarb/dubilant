@@ -2,7 +2,8 @@
 
 **ID:** F001  
 **Status:** Approved
-**Version:** 1.1.0 (1.1.0 loads only the Reddit and YouTube extractors, FR-009)\
+**Version:** 1.3.0 (1.1.0 loads only the Reddit and YouTube extractors, FR-009; 1.2.0 adds
+cancellation to the port, F004; 1.3.0 removes the files of a failed download, FR-008)\
 **Priority:** Critical  
 **Target release:** 0.1.0
 
@@ -181,8 +182,24 @@ The application must provide understandable messages for:
 - Filesystem permission errors.
 - Missing FFmpeg.
 - Download failures.
+- Downloads cancelled by the user.
 
 Unexpected programming errors must not be silently swallowed.
+
+A download that fails, for any reason, removes the files it created, so that the next attempt
+does not report that the file already exists. This holds for the CLI and the window.
+
+- Removed: only files with a name yt-dlp writes for this media (media, stream, temporary and
+  partial files) that did not exist when the download started. Files that were there before, and
+  files another program created (for example `.pt.srt`, `.txt` or `.info.json`), stay.
+- The original error is still the one reported. If a file cannot be removed, that is added to the
+  message and does not replace the reason.
+- A download with a missing part is a failure, never a success: a request is retried 3 times
+  and unavailable fragments are not skipped.
+- Known gap (found by QA, accepted by the owner): when FFmpeg performs the download (live streams and some HLS),
+  or when the server does not send the file size, a truncated file can still be reported as
+  success.
+- Interrupting the CLI with Ctrl+C is not covered and may leave partial files.
 
 ### FR-009: Only Reddit and YouTube
 
@@ -226,6 +243,10 @@ The port must support:
 - Format discovery.
 - Download execution.
 - Progress reporting.
+- Cancellation: the caller may pass an optional signal. When it is set, the download stops,
+  the partial files of that download are removed and a cancellation error is raised (F004
+  FR-009). Without a signal nothing is cancelled. Failed downloads are cleaned up with or
+  without a signal (FR-008).
 
 All inputs and outputs must use application-owned types.
 

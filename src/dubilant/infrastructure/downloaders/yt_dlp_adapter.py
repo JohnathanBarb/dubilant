@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gc
 import re
+import traceback
 from collections.abc import Callable
 from os import W_OK, access
 from pathlib import Path
@@ -10,13 +12,16 @@ from typing import NoReturn, Protocol, cast
 
 from yt_dlp import YoutubeDL
 from yt_dlp.cookies import SUPPORTED_BROWSERS
+from yt_dlp.utils import DownloadCancelled as EngineDownloadCancelled
 from yt_dlp.utils import DownloadError
 
 from dubilant.application.browser_cookies import BrowserAvailability, BrowserCookiesConfig
-from dubilant.application.ports import ProgressCallback
+from dubilant.application.ports import CancelSignal, ProgressCallback
 from dubilant.domain.errors import (
     AuthenticationRequired,
+    DownloadCancelled,
     DownloadFailed,
+    DubilantError,
     FormatUnavailable,
     InvalidBrowserConfiguration,
     MediaUnavailable,
@@ -58,6 +63,11 @@ _ALLOWED_EXTRACTORS = (
 _LOADABLE_EXTRACTORS = frozenset(
     name.lower() for name in (*_ALLOWED_EXTRACTORS, RedditShortLinkIE.IE_NAME)
 )
+# How often a request, or one part of a split media, is tried again before the download fails.
+_DOWNLOAD_RETRIES = 3
+# Audio formats whose converted file has another extension; "best" keeps the source's codec.
+_AUDIO_EXTENSIONS = {"aac": "m4a", "alac": "m4a", "vorbis": "ogg"}
+_BEST_AUDIO_EXTENSIONS = ("aac", "flac", "m4a", "mp3", "ogg", "opus", "wav")
 
 
 class _YtDlpClient(Protocol):
@@ -75,19 +85,34 @@ class _YtDlpClient(Protocol):
 
 
 class _SilentEngineLogger:
-    """Discard raw engine messages; only sanitized adapter errors reach the CLI."""
+    """Discard raw engine messages; only sanitized adapter errors reach the CLI.
+
+    on_message lets a cancellable download stop between two requests: when no data arrives,
+    a message about the failed request is all the engine calls before it starts the next one.
+    """
+
+    def __init__(self, on_message: Callable[[], None] | None = None) -> None:
+        self._on_message = on_message
 
     def debug(self, message: str) -> None:
         del message
+        self._notify()
 
     def info(self, message: str) -> None:
         del message
+        self._notify()
 
     def warning(self, message: str, once: bool = False) -> None:
         del message, once
+        self._notify()
 
     def error(self, message: str) -> None:
         del message
+        self._notify()
+
+    def _notify(self) -> None:
+        if self._on_message is not None:
+            self._on_message()
 
 
 _EngineFactory = Callable[[dict[str, object]], _YtDlpClient]
@@ -158,7 +183,15 @@ class YtDlpVideoDownloader:
         self,
         request: DownloadRequest,
         progress: ProgressCallback | None = None,
+        cancel: CancelSignal | None = None,
     ) -> DownloadResult:
+        """Download one media item into a single file.
+
+        A download that fails or is cancelled removes the files it wrote, so that it can be
+        tried again. Files that were there before, and files that only share the media's name,
+        are never removed.
+        """
+        _stop_before_transfer(cancel)
         media_url = validate_media_url(request.url)
         output_dir = self._prepare_output_directory(request.output_dir)
         if request.audio_only and find_ffmpeg() is None:
@@ -181,44 +214,111 @@ class YtDlpVideoDownloader:
 
         transfer_started = False
 
+        def raise_if_cancelled() -> None:
+            if cancel is not None and cancel.is_set():
+                raise EngineDownloadCancelled()
+
+        def stop_engine_if_cancelled(data: dict[str, object]) -> None:
+            del data
+            raise_if_cancelled()
+
         def report_progress(data: dict[str, object]) -> None:
             nonlocal transfer_started
+            stop_engine_if_cancelled(data)
             if data.get("status") in {"downloading", "finished"}:
                 transfer_started = True
             if user_progress_hook is not None:
                 user_progress_hook(data)
 
-        is_stream_download = False
+        # Set once the transfer starts: only then can there be files of this download. It holds
+        # their common stem and the names the engine writes for this media.
+        started: tuple[Path, re.Pattern[str]] | None = None
         try:
-            with self._engine_factory(self._base_options(output_dir)) as metadata_engine:
-                info = metadata_engine.extract_info(media_url, download=False)
-                if info is None:
-                    raise MediaUnavailable("No media information was returned for this URL.")
+            try:
+                with self._engine_factory(self._base_options(output_dir)) as metadata_engine:
+                    info = metadata_engine.extract_info(media_url, download=False)
+                    if info is None:
+                        raise MediaUnavailable("No media information was returned for this URL.")
 
-                selector = self._format_selector(request, info)
-                output_stem = self._expected_output_stem(metadata_engine, info, output_dir)
-                existing_files = self._matching_output_files(output_dir, output_stem)
-                if existing_files:
-                    raise OutputAlreadyExists(
-                        "The output file already exists and was left unchanged: "
-                        f"{existing_files[0]}"
+                    selector = self._format_selector(request, info)
+                    output_stem = self._expected_output_stem(metadata_engine, info, output_dir)
+                    existing_files = self._existing_entries(output_dir, output_stem)
+                    if existing_files:
+                        raise OutputAlreadyExists(
+                            "The output file already exists and was left unchanged: "
+                            f"{existing_files[0]}"
+                        )
+
+                _stop_before_transfer(cancel)
+                options["format"] = selector
+                options["progress_hooks"] = [report_progress]
+                options["retries"] = _DOWNLOAD_RETRIES
+                options["fragment_retries"] = _DOWNLOAD_RETRIES
+                # Otherwise a part that never arrives is left out, and the shorter file passes
+                # as a complete one.
+                options["skip_unavailable_fragments"] = False
+                if cancel is not None:
+                    options["postprocessor_hooks"] = [stop_engine_if_cancelled]
+                    options["logger"] = _SilentEngineLogger(raise_if_cancelled)
+                with self._engine_factory(options) as download_engine:
+                    audio_format = request.audio_format if request.audio_only else None
+                    started = output_stem, _engine_file_names(output_stem.name, info, audio_format)
+                    return_code = download_engine.download([media_url])
+                if return_code != 0:
+                    raise DownloadFailed(
+                        f"The downloader returned a non-zero status ({return_code})."
                     )
+            except EngineDownloadCancelled:
+                pass
+            except DownloadError as error:
+                # An error that arrives after the user asked to stop is part of stopping.
+                if cancel is None or not cancel.is_set():
+                    self._raise_engine_error(error, downloading=started is not None)
+            except OSError as error:
+                if cancel is None or not cancel.is_set():
+                    raise OutputDirectoryError(
+                        f"Could not write to the output directory: {error}"
+                    ) from error
+            else:
+                return self._finished_download(request, output_dir, *started, transfer_started)
 
-            options["format"] = selector
-            options["progress_hooks"] = [report_progress]
-            with self._engine_factory(options) as download_engine:
-                is_stream_download = True
-                return_code = download_engine.download([media_url])
-            if return_code != 0:
-                raise DownloadFailed(f"The downloader returned a non-zero status ({return_code}).")
-        except DownloadError as error:
-            self._raise_engine_error(error, downloading=is_stream_download)
-        except OSError as error:
-            raise OutputDirectoryError(
-                f"Could not write to the output directory: {error}"
-            ) from error
+            # Only a cancelled download gets here.
+            raise DownloadCancelled("The download was cancelled.")
+        except OutputAlreadyExists:
+            raise  # This download wrote nothing: the file is someone else's.
+        except Exception as error:
+            if started is None:
+                raise
+            if not isinstance(error, DubilantError):
+                # An unexpected error: keep where it happened as text, for the report.
+                error.add_note("".join(traceback.format_tb(error.__traceback__)).rstrip())
+            _release_engine_frames(error)
+            problem = self._remove_download_files(output_dir, *started)
+            if problem is None:
+                raise
+            # The reason the download stopped must stay visible next to the cleanup problem.
+            if isinstance(error, DownloadCancelled):
+                raise OutputDirectoryError(f"The download was cancelled, but {problem}") from error
+            if isinstance(error, DubilantError):
+                raise type(error)(f"{error} (Also, {problem})") from error
+            error.add_note(problem)
+            raise
 
-        output_files = self._matching_output_files(output_dir, output_stem)
+    def _finished_download(
+        self,
+        request: DownloadRequest,
+        output_dir: Path,
+        output_stem: Path,
+        engine_file_names: re.Pattern[str],
+        transfer_started: bool,
+    ) -> DownloadResult:
+        """Find the one file the engine says it has written."""
+        # Another program's file named after the media must not count as part of the download.
+        output_files = [
+            path
+            for path in self._matching_output_files(output_dir, output_stem)
+            if engine_file_names.fullmatch(path.name) is not None
+        ]
         if not transfer_started and output_files:
             raise OutputAlreadyExists(
                 f"The output file already exists and was left unchanged: {output_files[0]}"
@@ -226,11 +326,11 @@ class YtDlpVideoDownloader:
         if not output_files:
             raise DownloadFailed("The engine completed without creating the expected output file.")
         if request.audio_only:
-            output_files = [
-                path
-                for path in output_files
-                if path.suffix.lower() == f".{request.audio_format.lower()}"
-            ]
+            extension = _audio_extension(request.audio_format)
+            if extension is not None:
+                output_files = [
+                    path for path in output_files if path.suffix.lower() == f".{extension}"
+                ]
         if len(output_files) != 1:
             raise DownloadFailed("The engine did not produce one unambiguous output file.")
         return DownloadResult(path=output_files[0])
@@ -284,24 +384,53 @@ class YtDlpVideoDownloader:
         prepared = Path(engine.prepare_filename(info))
         if not prepared.is_absolute():
             prepared = output_dir / prepared
-        output_path = prepared.resolve()
+        # The name stays as generated: following a link there would look for another file's name.
+        output_path = prepared.parent.resolve() / prepared.name
         if not output_path.is_relative_to(output_dir):
             raise DownloadFailed("The generated output path is outside the selected directory.")
         return output_path.with_suffix("")
 
     @staticmethod
-    def _matching_output_files(output_dir: Path, output_stem: Path) -> list[Path]:
-        prefix = f"{output_stem.name}."
+    def _existing_entries(output_dir: Path, output_stem: Path) -> list[Path]:
         try:
-            return sorted(
-                path.resolve()
-                for path in output_dir.iterdir()
-                if path.is_file() and path.name.casefold().startswith(prefix.casefold())
-            )
+            return _entries_with_prefix(output_dir, output_stem)
         except OSError as error:
             raise OutputDirectoryError(
                 f"Could not inspect the output directory: {error}"
             ) from error
+
+    def _matching_output_files(self, output_dir: Path, output_stem: Path) -> list[Path]:
+        entries = self._existing_entries(output_dir, output_stem)
+        return sorted(path.resolve() for path in entries if path.is_file())
+
+    @staticmethod
+    def _remove_download_files(
+        output_dir: Path, output_stem: Path, engine_file_names: re.Pattern[str]
+    ) -> str | None:
+        """Remove what a cancelled or failed download wrote; describe what could not be.
+
+        The download only starts when no file or link had this prefix. A match is removed only
+        if it also has a name the engine writes, so that a file another program put there in the
+        meantime, such as subtitles or notes, stays.
+        """
+        leftovers: list[str] = []
+        try:
+            # Not resolved: a link is removed itself, never what it points to.
+            for path in _entries_with_prefix(output_dir, output_stem):
+                if engine_file_names.fullmatch(path.name) is None:
+                    continue
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    leftovers.append(path.name)
+        except OSError as error:
+            return f"the output directory could not be read to remove partial files: {error}"
+        if leftovers:
+            return (
+                "these partial files could not be removed from "
+                f"{output_dir}: {', '.join(sorted(leftovers))}"
+            )
+        return None
 
     @staticmethod
     def _format_selector(request: DownloadRequest, info: dict[str, object]) -> str:
@@ -505,6 +634,83 @@ class YtDlpVideoDownloader:
             "Could not retrieve media information. Check the connection and that the public "
             "media is available."
         ) from error
+
+
+def _stop_before_transfer(cancel: CancelSignal | None) -> None:
+    """Nothing was written yet, so there is nothing to remove."""
+    if cancel is not None and cancel.is_set():
+        raise DownloadCancelled("The download was cancelled.")
+
+
+def _release_engine_frames(error: BaseException) -> None:
+    """Close the files that the engine left open when it stopped.
+
+    yt-dlp keeps the output of a split download open after an error, and Windows cannot delete
+    an open file. The error's traceback keeps it alive, even with its frames cleared (they still
+    hold their closures), so the tracebacks are dropped before collecting.
+    """
+    pending: list[BaseException | None] = [error]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, DownloadError) and current.exc_info is not None:
+            pending.append(current.exc_info[1])
+            # The stubs do not allow None, which is what yt-dlp itself starts with.
+            vars(current)["exc_info"] = None
+        current.__traceback__ = None
+        pending += [current.__cause__, current.__context__]
+    gc.collect()
+
+
+def _audio_extension(audio_format: str) -> str | None:
+    """The extension of the converted file, or None when it depends on the source."""
+    name = audio_format.lower()
+    return None if name == "best" else _AUDIO_EXTENSIONS.get(name, name)
+
+
+def _entries_with_prefix(output_dir: Path, output_stem: Path) -> list[Path]:
+    """Every entry named after the stem: files and links, even broken ones, but no folders."""
+    prefix = f"{output_stem.name}.".casefold()
+    return sorted(
+        path
+        for path in output_dir.iterdir()
+        if path.name.casefold().startswith(prefix) and (path.is_symlink() or not path.is_dir())
+    )
+
+
+def _engine_file_names(
+    stem: str, info: dict[str, object], audio_format: str | None
+) -> re.Pattern[str]:
+    """The names yt-dlp writes while it downloads, merges and converts one media item."""
+    formats = info.get("formats")
+    entries = (
+        [info, *(entry for entry in formats if isinstance(entry, dict))]
+        if (isinstance(formats, list))
+        else [info]
+    )
+    extensions = {"mp4", "webm", "mkv", "m4a"}
+    extensions.update(ext for entry in entries if (ext := _as_string(entry.get("ext"))))
+    if audio_format is not None:
+        extensions.add(audio_format)
+        converted = _audio_extension(audio_format)
+        extensions.update(_BEST_AUDIO_EXTENSIONS if converted is None else (converted,))
+    format_ids = {
+        format_id for entry in entries if (format_id := _as_string(entry.get("format_id")))
+    }
+    # A format identifier without a dot also covers one that changed since the first look.
+    format_part = "|".join([*sorted(map(re.escape, format_ids)), r"[^.]+"])
+    extension_part = "|".join(sorted(map(re.escape, extensions)))
+    return re.compile(
+        rf"{re.escape(stem)}\."
+        rf"(?:f(?:{format_part})\.)?"  # one stream, before the merge
+        rf"(?:(?:temp|orig)\.)?"  # FFmpeg's working copies
+        rf"(?:{extension_part})"
+        rf"(?:\.part(?:-Frag\d+(?:\.part)?)?|\.ytdl)?",  # unfinished downloads
+        re.IGNORECASE,
+    )
 
 
 def _as_string(value: object) -> str | None:

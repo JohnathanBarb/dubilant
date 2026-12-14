@@ -1,6 +1,9 @@
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from dubilant.application.browser_cookies import BrowserAvailability, BrowserCookiesConfig
@@ -14,6 +17,7 @@ from dubilant.domain.models import (
 )
 from dubilant.presentation import cli
 from dubilant.presentation.bootstrap import Services
+from dubilant.presentation.gui import app as gui_app
 
 runner = CliRunner()
 
@@ -256,3 +260,53 @@ def test_invalid_quality_returns_clear_error(monkeypatch, tmp_path: Path) -> Non
 
     assert result.exit_code == 1
     assert "Quality must" in result.stderr
+
+
+def test_help_lists_the_window_command() -> None:
+    result = runner.invoke(cli.app, ["--help"])
+
+    assert result.exit_code == 0
+    assert "gui" in result.stdout
+
+
+def test_gui_without_tkinter_explains_in_one_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A None entry makes 'import tkinter' raise ImportError.
+    monkeypatch.setitem(sys.modules, "tkinter", None)
+
+    result = runner.invoke(cli.app, ["gui"])
+
+    assert result.exit_code == 1
+    assert result.stderr == f"{gui_app.NO_TKINTER}\n"
+    assert result.stdout == ""
+
+
+def test_gui_without_a_display_explains_in_one_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    tkinter = pytest.importorskip("tkinter")
+
+    def no_display() -> None:
+        raise tkinter.TclError("no display name and no $DISPLAY environment variable")
+
+    monkeypatch.setattr(tkinter, "Tk", no_display)
+
+    result = runner.invoke(cli.app, ["gui"])
+
+    assert result.exit_code == 1
+    assert result.stderr == f"{gui_app.NO_DISPLAY}\n"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux has a display variable")
+def test_gui_with_the_display_variables_removed(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("tkinter")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+
+    result = runner.invoke(cli.app, ["gui"])
+
+    assert result.exit_code == 1
+    assert result.stderr == f"{gui_app.NO_DISPLAY}\n"
+
+
+def test_terminal_commands_do_not_load_the_window() -> None:
+    check = "import sys, dubilant.presentation.cli; sys.exit('tkinter' in sys.modules)"
+
+    subprocess.run([sys.executable, "-c", check], check=True)

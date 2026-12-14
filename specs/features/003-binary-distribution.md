@@ -2,10 +2,10 @@
 
 - **ID:** F003
 - **Status:** Approved
-- **Version:** 1.2.0 (1.1.0 bundles FFmpeg, ADR 005; 1.2.0 bundles Deno and the YouTube solver scripts, ADR 006)
+- **Version:** 1.2.0 (1.1.0 bundles FFmpeg, ADR 005; 1.2.0 bundles Deno and the YouTube solver scripts, ADR 006; 1.3.0 adds the desktop window, ADR 007)
 - **Priority:** High
 - **Target release:** 1.0.0 (first published release); bundled FFmpeg and Deno in the release after it
-- **Related:** ADR 004, ADR 005, ADR 006; F002 (optional `secretstorage` extra)
+- **Related:** ADR 004, ADR 005, ADR 006, ADR 007; F002 (optional `secretstorage` extra); F004 (desktop window)
 
 ## 1. Overview
 
@@ -29,7 +29,7 @@ The executable is produced with PyInstaller in `--onefile` mode (ADR 004) and ca
 - Linux compatibility below glibc 2.35 (for example RHEL 8/9 through a manylinux container).
 - GPL or nonfree FFmpeg builds, and building FFmpeg in this repository.
 - Installers, auto-update, package-manager packages, PyPI publication.
-- Any change to CLI interfaces, any runtime dependency other than `yt-dlp-ejs` (FR-013), and any change to `src/` other than FR-005 and FR-013.
+- Any change to CLI interfaces, any runtime dependency other than `yt-dlp-ejs` (FR-013), and any change to `src/` other than FR-005 and FR-013. The desktop window and its `gui` command are specified in F004; this feature only packages them.
 - Live downloads in any workflow.
 
 ## 4. Functional Requirements
@@ -42,9 +42,12 @@ The executable is produced with PyInstaller in `--onefile` mode (ADR 004) and ca
 
 ### FR-002: Entry point and build options
 
-- `packaging/pyinstaller_entry.py` imports the Typer `app` from `dubilant.presentation.cli` and calls `app(prog_name="dubilant")`, so help text shows `Usage: dubilant` regardless of the file name.
+- `packaging/pyinstaller_entry.py` imports the Typer `app` from `dubilant.presentation.cli` and calls `app(prog_name="dubilant")`, so help text shows `Usage: dubilant` regardless of the file name. It looks first at the self-test variables (packaging, then window); without them, no arguments opens the window (the `gui` command) and any argument goes to the CLI.
 - `packaging/build.py` generates a PyInstaller spec (`--onefile --name dubilant --copy-metadata dubilant`, plus the FFmpeg files of FR-005 and Deno of FR-013), removes from it the second copy of the FFmpeg libraries and `libmvec`, and builds from it. The spec is not committed. The script also provides the `fetch-ffmpeg`, `smoke`, `glibc` and `package` subcommands used by the workflows. It never invokes a shell, and only `fetch-ffmpeg` uses the network.
 - When `_DUBILANT_PACKAGING_SELFTEST` is set and there are no arguments, the entry point runs `packaging/ffmpeg_selftest.py` and then `packaging/javascript_selftest.py` instead of the CLI (FR-007).
+- When `_DUBILANT_GUI_SELFTEST` is `1` and there are no arguments, the entry point runs `packaging/gui_selftest.py` (FR-007).
+- `build` fails unless `_tkinter`, the Tcl and Tk libraries and their data are in the executable.
+- On Windows, `build` adds `--hide-console hide-early` to `dubilant.exe` (it hides the console only under Windows Console Host) and also builds `dubilant-gui.exe` (`--onefile --windowed`, from `packaging/gui_launcher.py`), a launcher that starts `dubilant.exe gui` from its own folder with `CREATE_NO_WINDOW`, never through a shell, and passes no user input.
 - Package metadata is copied so `dubilant --version` reports the project version through `importlib.metadata`. No hidden imports are added unless the smoke test requires them.
 
 ### FR-003: Targets
@@ -88,17 +91,20 @@ Both executables contain `ffmpeg`, `ffprobe` and their shared libraries under `f
 `build-binaries.yml` (`workflow_call`) builds both binaries, runs the smoke test on each, packages them and produces `SHA256SUMS`. The smoke test uses no network and downloads no media:
 
 - `dubilant --version` prints exactly `dubilant <version in pyproject.toml>`.
-- `dubilant --help` exits 0, shows `Usage: dubilant` and lists `inspect`, `formats`, `download` and `browsers`.
+- `dubilant --help` exits 0, shows `Usage: dubilant` and lists `inspect`, `formats`, `download`, `browsers` and `gui`.
 - `dubilant browsers` exits 0.
 - `dubilant inspect https://example.com/x` exits 1 (unsupported platform) without a traceback.
 - With an empty `PATH`, the self-test inside the executable exits 0: the program finds its bundled FFmpeg; `ffmpeg` and `ffprobe` run and are not GPL or nonfree; the `libmp3lame` encoder exists; and, through the yt-dlp adapter with synthetic local media, video and audio are merged and audio is converted to MP3.
 - In the same run: yt-dlp accepts the bundled Deno as a supported runtime, loads the solver scripts of `yt-dlp-ejs` with the hashes it expects, and Deno runs them on a tiny stand-in for the YouTube player script.
+- With `_DUBILANT_GUI_SELFTEST=1` and no arguments, the executable builds the window withdrawn with fake services, processes pending events, destroys it and prints `GUI self-test passed`. It is never skipped, so it needs a display: on Linux the workflow installs `xvfb` if needed and runs the smoke test under `xvfb-run -a`.
+- Linux, with `DISPLAY` and `WAYLAND_DISPLAY` removed: `dubilant gui` exits 1 with a one-line message and no traceback.
+- Windows: `dubilant-gui.exe` is a windowed program (PE subsystem 2). With `_DUBILANT_GUI_SELFTEST=1` it starts `dubilant.exe gui`, waits and returns its exit code.
 
 The smoke test runs the executable with a plain-output environment: variables that make Typer and Rich force terminal output (`GITHUB_ACTIONS`, `FORCE_COLOR`, `PY_COLORS`, `CLICOLOR_FORCE` and similar) are removed, `NO_COLOR=1`, `COLUMNS=200` and `TERM=dumb` are set, and ANSI sequences are stripped from the `--help` text before it is checked. Without this, `--help` is colored on GitHub Actions runners and the `Usage: dubilant` check fails.
 
 ### FR-008: Package contents
 
-- Each archive contains one top-level directory named like the archive without its extension, holding only the executable (`dubilant` or `dubilant.exe`), `LICENSE`, `README.md`, `THIRD_PARTY_NOTICES.md` and `licenses/` (LGPL v3, GPL v3, Deno, V8, ICU, Apache 2.0 and yt-dlp-ejs texts). No separate FFmpeg or Deno files.
+- Each archive contains one top-level directory named like the archive without its extension, holding only the executable (`dubilant` or `dubilant.exe`), `LICENSE`, `README.md`, `THIRD_PARTY_NOTICES.md` and `licenses/` (LGPL v3, GPL v3, Deno, V8, ICU, Apache 2.0 and yt-dlp-ejs texts). The Windows archive also holds `dubilant-gui.exe` (FR-002). No separate FFmpeg or Deno files.
 - `SHA256SUMS` lists both archives and is verifiable with `sha256sum -c SHA256SUMS`.
 
 ### FR-009: Manual release workflow and versioning
@@ -137,7 +143,7 @@ If any step before publishing fails, nothing is committed, tagged or released. I
 
 ### FR-012: Documentation
 
-The README documents downloading and verifying the binary, the bundled FFmpeg, Deno and their licenses, reviewing the FFmpeg pin at each release, the minimum glibc, the unsigned-binary SmartScreen warning, the `TMPDIR` workaround for a `noexec` `/tmp`, and the release process including the deploy key setup.
+The README documents downloading and verifying the binary, the bundled FFmpeg, Deno and their licenses, reviewing the FFmpeg pin at each release, the minimum glibc, the unsigned-binary SmartScreen warning (for both Windows executables), how to open the window on each system and the display it needs on Linux, the `TMPDIR` workaround for a `noexec` `/tmp`, and the release process including the deploy key setup.
 
 ## 5. Security and Legal Constraints
 

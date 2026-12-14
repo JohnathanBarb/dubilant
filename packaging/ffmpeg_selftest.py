@@ -15,9 +15,12 @@ from yt_dlp import YoutubeDL
 from dubilant.domain.models import DownloadRequest
 from dubilant.infrastructure.downloaders.yt_dlp_adapter import YtDlpVideoDownloader
 from dubilant.infrastructure.media.ffmpeg import find_bundled_ffmpeg, find_ffmpeg
+from dubilant.presentation.gui.texts import AUDIO_FORMATS
 
 # Accepted by the URL validation; the offline engine never requests it.
 _URL = "https://www.youtube.com/watch?v=selftest"
+# The codec expected in each audio format the window offers.
+_AUDIO_CODECS = {"mp3": "mp3", "m4a": "aac", "opus": "opus", "flac": "flac", "wav": "pcm_s16le"}
 
 
 class _OfflineEngine:
@@ -136,6 +139,25 @@ def run(work_dir: Path) -> int:
     streams = _streams(ffprobe, mp3)
     _require(streams == {"audio": "mp3"}, f"the MP3 conversion produced {streams}")
     print(f"converted to {mp3.suffix}: {streams}")
+
+    # The other formats start from the MP3, so that none of them is a plain copy.
+    info["ext"] = "mp3"
+    info["formats"] = [
+        {"format_id": "mp3", "url": mp3.as_uri(), "ext": "mp3", "vcodec": "none", "acodec": "mp3"}
+    ]
+    for audio_format in AUDIO_FORMATS:
+        if audio_format == "mp3":
+            continue
+        request = DownloadRequest(
+            _URL, output_dir=work_dir / audio_format, audio_only=True, audio_format=audio_format
+        )
+        converted = downloader.download(request).path
+        streams = _streams(ffprobe, converted)
+        _require(
+            streams == {"audio": _AUDIO_CODECS[audio_format]},
+            f"the {audio_format} conversion produced {streams}",
+        )
+        print(f"converted to {converted.suffix}: {streams}")
 
     print("FFmpeg self-test passed")
     return 0

@@ -1,7 +1,7 @@
 import pytest
 
 from dubilant.domain.errors import InvalidDownloadOptions, InvalidMediaUrl, UnsupportedPlatform
-from dubilant.domain.models import DownloadRequest
+from dubilant.domain.models import QUALITY_CHOICES, DownloadRequest
 from dubilant.domain.platforms import validate_media_url
 
 
@@ -47,3 +47,15 @@ def test_download_request_rejects_invalid_quality() -> None:
 def test_download_request_rejects_invalid_audio_extension() -> None:
     with pytest.raises(InvalidDownloadOptions, match="Audio format"):
         DownloadRequest("https://youtu.be/example", audio_format="mp3/../../bad")
+
+
+@pytest.mark.parametrize("quality", QUALITY_CHOICES)
+def test_download_request_accepts_every_listed_quality(quality: str) -> None:
+    assert DownloadRequest("https://youtu.be/example", quality=quality).quality == quality
+
+
+def test_quality_choices_start_with_best_and_are_the_only_ones_accepted() -> None:
+    assert QUALITY_CHOICES[0] == "best"
+    for quality in ("145p", "720", "best ", ""):
+        with pytest.raises(InvalidDownloadOptions, match="144p, 240p"):
+            DownloadRequest("https://youtu.be/example", quality=quality)

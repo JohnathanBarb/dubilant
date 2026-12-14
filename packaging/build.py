@@ -8,6 +8,10 @@ Run it with the build dependency group installed, for example:
     uv run --group build python packaging/build.py package dist/dubilant --out-dir release
     uv run --group build python packaging/build.py glibc dist/dubilant --max 2.35
 
+On Windows 'build' also produces dubilant-gui.exe next to dubilant.exe (the launcher that
+opens the window without a terminal). 'smoke' needs a display for the window self-test; on a
+headless Linux machine run it under 'xvfb-run -a'.
+
 The script never invokes a shell. Only fetch-ffmpeg uses the network, to download the
 FFmpeg archive pinned in packaging/ffmpeg.toml and verify its SHA256 (ADR 005). Deno comes
 from the build dependency group, pinned by version and hash in uv.lock (ADR 006).
@@ -35,6 +39,8 @@ from typing import IO
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY_SCRIPT = ROOT / "packaging" / "pyinstaller_entry.py"
+LAUNCHER_SCRIPT = ROOT / "packaging" / "gui_launcher.py"
+LAUNCHER_NAME = "dubilant-gui.exe"
 SMOKE_TIMEOUT_SECONDS = 120
 FFMPEG_PINS = ROOT / "packaging" / "ffmpeg.toml"
 FFMPEG_DOWNLOAD_DIR = ROOT / "build" / "ffmpeg-download"
@@ -54,7 +60,13 @@ SOLVER_SCRIPTS = ("yt_dlp_ejs/yt/solver/core.min.js", "yt_dlp_ejs/yt/solver/lib.
 HOST_LIBRARIES = ("libmvec.so.1",)
 # Read by packaging/pyinstaller_entry.py: run the bundled-programs self-tests in this directory.
 SELFTEST_VARIABLE = "_DUBILANT_PACKAGING_SELFTEST"
-EXPECTED_COMMANDS = ("inspect", "formats", "download", "browsers")
+# Read by the entry point and the Windows launcher: build the window with fake services.
+GUI_SELFTEST_VARIABLE = "_DUBILANT_GUI_SELFTEST"
+EXPECTED_COMMANDS = ("inspect", "formats", "download", "browsers", "gui")
+# The one line 'dubilant gui' prints without a display (dubilant/presentation/gui/app.py).
+NO_DISPLAY_LINE = "No graphical display is available. Use 'dubilant --help' for terminal commands."
+DISPLAY_VARIABLES = ("DISPLAY", "WAYLAND_DISPLAY")
+PE_GUI_SUBSYSTEM = 2
 # Third-party notices shipped next to the executable: (source below packaging/, archive name).
 NOTICE_FILES = (
     ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
@@ -79,6 +91,7 @@ SMOKE_UNSET_VARIABLES = (
     "JUPYTER_LINES",
     "LINES",
     SELFTEST_VARIABLE,
+    GUI_SELFTEST_VARIABLE,
 )
 # The real fix is removing the variables above; _TYPER_FORCE_DISABLE_TERMINAL is a private
 # Typer switch kept as an extra safeguard and may stop having an effect in a future release.
@@ -287,6 +300,25 @@ def check_solver_scripts(names: Iterable[str]) -> None:
         raise SystemExit(f"Solver scripts missing from the executable: {', '.join(missing)}")
 
 
+def check_tk_bundle(binaries: Iterable[str], names: Iterable[str]) -> None:
+    """Require the Tkinter extension, the Tcl and Tk libraries and their script folders."""
+    files = [name.replace("\\", "/").rsplit("/", 1)[-1] for name in binaries]
+    present = {name.replace("\\", "/") for name in names}
+    patterns = {
+        "_tkinter": r"_tkinter(\.[\w-]+)*\.(so|pyd)",
+        "Tcl library": r"(lib)?tcl[89][\d.]*t?\.(so|dll)",
+        "Tk library": r"(lib)?(tcl9)?tk[89][\d.]*t?\.(so|dll)",
+    }
+    missing = [
+        label
+        for label, pattern in patterns.items()
+        if not any(re.fullmatch(pattern, file) for file in files)
+    ]
+    missing += [name for name in ("_tcl_data/init.tcl", "_tk_data/tk.tcl") if name not in present]
+    if missing:
+        raise SystemExit(f"Tk files missing from the executable: {', '.join(missing)}")
+
+
 def check_bundle(executable: Path, expected: list[str], libraries: set[str]) -> None:
     """Read the executable's own table of contents and require every bundled file."""
     from PyInstaller.archive.readers import CArchiveReader
@@ -296,9 +328,10 @@ def check_bundle(executable: Path, expected: list[str], libraries: set[str]) -> 
     binaries = [name for name, entry in contents.items() if entry[-1] == "b"]
     check_bundled_names(binaries, expected, libraries)
     check_solver_scripts(contents)
+    check_tk_bundle(binaries, contents)
     print(
         f"Bundled files: {len(expected)} programs and libraries and "
-        f"{len(SOLVER_SCRIPTS)} solver scripts present in {executable.name}: OK"
+        f"{len(SOLVER_SCRIPTS)} solver scripts and Tcl/Tk present in {executable.name}: OK"
     )
 
 
@@ -327,6 +360,8 @@ def build(
         "dubilant",
         "--copy-metadata",
         "dubilant",
+        # The CLI needs its console; this only hides it where Windows allows (Windows 10).
+        *(("--hide-console", "hide-early") if label == "windows-x86_64" else ()),
         *ffmpeg_options,
         "--add-binary",
         f"{deno}{os.pathsep}deno",
@@ -360,7 +395,36 @@ def build(
     check_secretstorage(work_dir, secretstorage)
     programs = [bundle_path(file) for file in ffmpeg_files]
     check_bundle(executable, [*programs, f"deno/{deno.name}"], libraries)
+    if label == "windows-x86_64":
+        build_launcher(dist_dir, work_dir)
     return executable
+
+
+def build_launcher(dist_dir: Path, work_dir: Path) -> Path:
+    """Build the small windowed program that opens the window on Windows."""
+    command = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--noconfirm",
+        "--clean",
+        "--onefile",
+        "--windowed",
+        "--name",
+        Path(LAUNCHER_NAME).stem,
+        "--distpath",
+        str(dist_dir),
+        "--workpath",
+        str(work_dir),
+        "--specpath",
+        str(work_dir),
+        str(LAUNCHER_SCRIPT),
+    ]
+    subprocess.run(command, check=True, cwd=ROOT)
+    launcher = dist_dir / LAUNCHER_NAME
+    if not launcher.is_file():
+        raise SystemExit(f"PyInstaller did not produce {launcher}")
+    return launcher
 
 
 def check_secretstorage(work_dir: Path, expectation: str) -> None:
@@ -458,10 +522,34 @@ def strip_ansi(text: str) -> str:
     return ANSI_ESCAPE.sub("", text)
 
 
+def windows_subsystem(executable: Path) -> int | None:
+    """Read the subsystem field of a Windows program; None when it is not one."""
+    try:
+        with executable.open("rb") as handle:
+            if handle.read(2) != b"MZ":
+                return None
+            handle.seek(0x3C)
+            header = int.from_bytes(handle.read(4), "little")
+            handle.seek(header)
+            if handle.read(4) != b"PE\x00\x00":
+                return None
+            # 20 bytes of COFF header, then offset 68 of the optional header (PE32 and PE32+).
+            handle.seek(header + 4 + 20 + 68)
+            field = handle.read(2)
+    except OSError:
+        return None
+    return int.from_bytes(field, "little") if len(field) == 2 else None
+
+
 def run_executable(
-    executable: Path, *args: str, extra_environment: Mapping[str, str] | None = None
+    executable: Path,
+    *args: str,
+    extra_environment: Mapping[str, str] | None = None,
+    without: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess[str]:
     environment = smoke_environment(os.environ)
+    for name in without:
+        environment.pop(name, None)
     environment.update(extra_environment or {})
     return subprocess.run(
         [str(executable), *args],
@@ -539,6 +627,35 @@ def smoke(executable: Path) -> None:
     )
     print(strip_ansi(selftest.stdout).strip()[:SMOKE_OUTPUT_LIMIT])
 
+    window = run_executable(executable, extra_environment={GUI_SELFTEST_VARIABLE: "1"})
+    expect(
+        "bundled Tk builds the window (needs a display)",
+        window.returncode == 0 and "GUI self-test passed" in window.stdout,
+        window,
+    )
+
+    if sys.platform == "linux":
+        headless = run_executable(executable, "gui", without=DISPLAY_VARIABLES)
+        expect(
+            "gui without a display exits 1 with one line and no traceback",
+            headless.returncode == 1 and headless.stderr.strip() == NO_DISPLAY_LINE,
+            headless,
+        )
+
+    if sys.platform == "win32":
+        launcher = executable.with_name(LAUNCHER_NAME)
+        launched = run_executable(launcher, extra_environment={GUI_SELFTEST_VARIABLE: "1"})
+        expect(
+            f"{LAUNCHER_NAME} is a windowed program",
+            windows_subsystem(launcher) == PE_GUI_SUBSYSTEM,
+            launched,
+        )
+        expect(
+            f"{LAUNCHER_NAME} starts the window and returns its exit code",
+            launched.returncode == 0,
+            launched,
+        )
+
     if failures:
         raise SystemExit(f"Smoke test failed: {', '.join(failures)}")
     print("Smoke test passed.")
@@ -551,6 +668,11 @@ def package(executable: Path, out_dir: Path) -> Path:
     executable_name = "dubilant.exe" if sys.platform == "win32" else "dubilant"
     members = [
         (executable, f"{stem}/{executable_name}", 0o755),
+        *(
+            [(executable.with_name(LAUNCHER_NAME), f"{stem}/{LAUNCHER_NAME}", 0o755)]
+            if sys.platform == "win32"
+            else []
+        ),
         (ROOT / "LICENSE", f"{stem}/LICENSE", 0o644),
         (ROOT / "README.md", f"{stem}/README.md", 0o644),
         *((ROOT / "packaging" / source, f"{stem}/{name}", 0o644) for source, name in NOTICE_FILES),

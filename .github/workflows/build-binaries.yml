@@ -78,10 +78,19 @@ jobs:
       - name: Check glibc requirement (Linux)
         if: runner.os == 'Linux'
         run: uv run --no-sync python packaging/build.py glibc dist/dubilant --max 2.35
+      - name: Install Xvfb for the window smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: command -v xvfb-run || { sudo apt-get update && sudo apt-get install --yes xvfb; }
       - name: Smoke test (offline)
         env:
           EXE: ${{ matrix.exe }}
-        run: uv run --no-sync python packaging/build.py smoke "dist/dubilant$EXE"
+        run: |
+          # The window self-test needs a display; Windows runners already have one.
+          display=()
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            display=(xvfb-run -a)
+          fi
+          "${display[@]}" uv run --no-sync python packaging/build.py smoke "dist/dubilant$EXE"
       - name: Package
         env:
           EXE: ${{ matrix.exe }}
