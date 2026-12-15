@@ -2,7 +2,7 @@
 
 - **ID:** F004
 - **Status:** Approved
-- **Version:** 1.2.0 (1.2.0 removes the files of a failed download and records the Linux font limitation)
+- **Version:** 1.2.1 (1.2.1 keeps the text of the Linux executable readable; 1.2.0 removed the files of a failed download and recorded the Linux font limitation)
 - **Priority:** High
 - **Related:** ADR 007; F001 (download, inspect, formats, progress), F002 (browser cookies), F003 (standalone executables)
 
@@ -56,6 +56,8 @@ One window, minimum size 760 × 560, title `dubilant`. Sketch:
 ```
 
 Tk's own dialogs (the close confirmation and the folder picker) are in Portuguese too. Tk built for Linux ships no translations, so the window registers them; Windows shows its native dialogs in the system language.
+
+**Text size on Linux.** The Tk described below does not find its default font and falls back to a small bitmap that ignores the desktop's zoom. The window then asks by name for a scalable font that is installed (Liberation, DejaVu or Nimbus), at 11 pt, and scales its pixel sizes, the minimum size included, with the desktop's DPI. Without any of them, the small text stays. Windows is not affected and nothing changes there.
 
 **Known limitation on Linux (accepted by the owner).** The Tk of the Python managed by uv, which the Linux executable carries, is built without Xft (the library that draws smooth, multi-language text). Text in the window looks jagged, and Japanese, Chinese, Korean and emoji characters may be missing from titles. The download is not affected. The build is left as it is. File names are simplified on every system, independently of this (F001 keeps yt-dlp's `restrictfilenames`): accents are stripped and those characters are left out.
 

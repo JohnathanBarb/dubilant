@@ -26,6 +26,7 @@ from dubilant.domain.models import (
 from dubilant.presentation.bootstrap import Services
 from dubilant.presentation.formatting import safe_terminal_text
 from dubilant.presentation.gui import texts
+from dubilant.presentation.gui.fonts import use_readable_fonts
 from dubilant.presentation.gui.worker import Failed, Progressed, Succeeded, Worker, WorkerEvent
 
 POLL_MS = 100
@@ -120,7 +121,10 @@ class MainWindow:
         self.info_vars = tuple(tk.StringVar(master=root) for _ in range(5))
 
         root.title(texts.WINDOW_TITLE)
-        root.minsize(*MINIMUM_SIZE)
+        # Before any widget: they take their sizes from the fonts.
+        self._scale = use_readable_fonts(root)
+        width, height = (self._pixels(size) for size in MINIMUM_SIZE)
+        root.minsize(min(width, root.winfo_screenwidth()), min(height, root.winfo_screenheight()))
         root.protocol("WM_DELETE_WINDOW", self.close)
         self._build()
         self._show_busy(False)
@@ -130,6 +134,10 @@ class MainWindow:
     @property
     def busy(self) -> bool:
         return self._worker.busy
+
+    def _pixels(self, size: int) -> int:
+        """A size given for a desktop at 100 %, at this desktop's scale."""
+        return round(size * self._scale)
 
     def _build(self) -> None:
         frame = ttk.Frame(self.root, padding=10)
@@ -183,7 +191,8 @@ class MainWindow:
             labels, self.info_vars, positions, strict=True
         ):
             ttk.Label(details, text=f"{label}:").grid(row=row, column=column, sticky="nw")
-            ttk.Label(details, textvariable=variable, wraplength=620 if span > 1 else 260).grid(
+            wrap = self._pixels(620 if span > 1 else 260)
+            ttk.Label(details, textvariable=variable, wraplength=wrap).grid(
                 row=row, column=column + 1, columnspan=span, sticky="w", padx=(4, 16)
             )
         self.format_table = ttk.Treeview(
@@ -194,7 +203,7 @@ class MainWindow:
         )
         for index, heading in enumerate(texts.FORMAT_COLUMNS):
             self.format_table.heading(str(index), text=heading)
-            self.format_table.column(str(index), width=110, stretch=True)
+            self.format_table.column(str(index), width=self._pixels(110), stretch=True)
         self.format_table.grid(row=1, column=0, sticky="nsew", pady=(6, 0))
         scrollbar = ttk.Scrollbar(media, orient="vertical", command=self.format_table.yview)
         scrollbar.grid(row=1, column=1, sticky="ns", pady=(6, 0))
@@ -251,7 +260,7 @@ class MainWindow:
         self.progress_bar = ttk.Progressbar(frame, maximum=100)
         self.progress_bar.grid(row=4, column=0, sticky="ew")
         ttk.Label(frame, textvariable=self.progress_var).grid(row=5, column=0, sticky="w")
-        ttk.Label(frame, textvariable=self.status_var, wraplength=720).grid(
+        ttk.Label(frame, textvariable=self.status_var, wraplength=self._pixels(720)).grid(
             row=6, column=0, sticky="w"
         )
         result = ttk.Frame(frame)
@@ -502,7 +511,7 @@ class MainWindow:
         dialog.protocol("WM_DELETE_WINDOW", self._dismiss_error)
         body = ttk.Frame(dialog, padding=12)
         body.grid(row=0, column=0, sticky="nsew")
-        ttk.Label(body, text=message, wraplength=420).grid(
+        ttk.Label(body, text=message, wraplength=self._pixels(420)).grid(
             row=0, column=0, columnspan=2, sticky="w"
         )
         original = tk.Text(body, width=60, height=6, wrap="word")

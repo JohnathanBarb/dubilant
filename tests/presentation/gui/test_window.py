@@ -20,6 +20,8 @@ if os.environ.get("DUBILANT_REQUIRE_GUI_TESTS") != "1":
     pytest.importorskip("tkinter")
 
 import tkinter
+import tkinter.font
+import tkinter.ttk
 
 from dubilant.application.browser_cookies import BrowserAvailability, BrowserCookiesConfig
 from dubilant.application.browser_use_cases import ListBrowsers
@@ -34,7 +36,7 @@ from dubilant.domain.models import (
     MediaInfo,
 )
 from dubilant.presentation.bootstrap import Services
-from dubilant.presentation.gui import texts, window
+from dubilant.presentation.gui import fonts, texts, window
 from dubilant.presentation.gui.window import MainWindow, TkDialogs
 
 pytestmark = pytest.mark.gui
@@ -214,6 +216,44 @@ def app(root: tkinter.Tk, tmp_path: Path) -> Iterator[Harness]:
     yield harness
     harness.downloader.release.set()
     harness.downloader.cleanup.set()
+
+
+def default_font(root: tkinter.Tk) -> tuple[str, int]:
+    named = tkinter.font.nametofont("TkDefaultFont", root=root)
+    return str(named.cget("family")), int(named.cget("size"))
+
+
+def test_bitmap_fallback_is_replaced_and_sizes_follow_the_desktop(
+    root: tkinter.Tk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fonts, "_uses_bitmap_fallback", lambda root: True)
+    monkeypatch.setattr(fonts, "_first_scalable", lambda root, families: families[0])
+    # A desktop at 200 %, whatever the DPI of this display.
+    monkeypatch.setattr(fonts, "STANDARD_DPI", root.winfo_fpixels("1i") / 2)
+
+    harness = Harness(root, tmp_path)
+
+    assert default_font(root) == ("liberation sans", fonts.TEXT_POINTS)
+    width, height = window.MINIMUM_SIZE
+    assert root.minsize() == (
+        min(width * 2, root.winfo_screenwidth()),
+        min(height * 2, root.winfo_screenheight()),
+    )
+    assert int(harness.window.format_table.column("0", "width")) == 220
+    line = tkinter.font.nametofont("TkDefaultFont", root=root).metrics("linespace")
+    assert int(str(tkinter.ttk.Style(root).lookup("Treeview", "rowheight"))) == line + 8
+
+
+@pytest.mark.parametrize(("fallback", "family"), [(False, "liberation sans"), (True, None)])
+def test_fonts_are_left_alone_without_a_fallback_or_a_replacement(
+    root: tkinter.Tk, monkeypatch: pytest.MonkeyPatch, fallback: bool, family: str | None
+) -> None:
+    monkeypatch.setattr(fonts, "_uses_bitmap_fallback", lambda root: fallback)
+    monkeypatch.setattr(fonts, "_first_scalable", lambda root, families: family)
+    before = default_font(root)
+
+    assert fonts.use_readable_fonts(root) == 1.0
+    assert default_font(root) == before
 
 
 def test_browser_list_starts_with_none_selected(app: Harness) -> None:
