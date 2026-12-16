@@ -121,9 +121,10 @@ def test_ffmpeg_is_configured_for_lgpl_only() -> None:
 
 @pytest.mark.parametrize("name", ["lame", "opus"])
 def test_the_libraries_are_built_static_without_programs(name: str) -> None:
-    options = build.macos_configure_options(name, Path("/prefix"))
+    prefix = Path("/prefix")
+    options = build.macos_configure_options(name, prefix)
 
-    assert "--prefix=/prefix" in options
+    assert f"--prefix={prefix}" in options
     assert "--disable-shared" in options and "--enable-static" in options
 
 
