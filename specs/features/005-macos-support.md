@@ -97,16 +97,14 @@ Browser detection already has a macOS branch. It looks only in `/Applications`, 
 
 | File | Change |
 |---|---|
-| `checks.yml` | Add macOS tests on `macos-26`, with `DUBILANT_REQUIRE_GUI_TESTS=1` and no Xvfb, and a fallback to `macos-15` when `macos-26` never starts |
+| `checks.yml` | Add `macos-15` to the test matrix, with `DUBILANT_REQUIRE_GUI_TESTS=1` and no Xvfb |
 | `build-binaries.yml` | Add `macos-15`, the FFmpeg compilation and `secretstorage: forbidden`; expect the new archives |
 | `release.yml` | Check and publish the macOS and FFmpeg source archives; mention macOS in the notes |
 | `packaging/build.py` | New label, `.app` build, bundle checks, smoke test and `ditto` package. Skip the glibc check |
 | `packaging/ffmpeg.toml` | macOS source pins |
 | `Justfile` | macOS variants of `setup-build`, `binary` and `package` |
 
-Testing on `macos-26` and building on `macos-15` covers two system versions without an extra job.
-
-**Fallback (requested by the owner after two CI runs where GitHub had no free `macos-26` machine).** GitHub Actions has no native runner fallback, so `checks.yml` has three jobs: `Tests (macos-26)` (`continue-on-error`, writes `started` as its first step and `passed` as its last), `Tests (macos-15, fallback)` (runs only if `macos-26` never started) and `Tests (macOS)`, the one result other jobs read. A real test failure on `macos-26` does **not** fall back: it fails `Tests (macOS)`. The fallback begins only after `macos-26` gives up waiting for a machine, so it adds that wait (about 15 minutes in the failed runs). Both labels are arm64; Intel labels are never used.
+The tests and the build both run on `macos-15` (arm64), in the same `tests` matrix as Linux and Windows. There is no fallback job. macOS 26 is not tested by CI (see §10).
 
 ### FR-009: Smoke test on macOS
 
@@ -132,13 +130,13 @@ The existing checks of F003 FR-007 (version, help, FFmpeg, Deno and window self-
 | Window tests fail on the runner's desktop | CI fails | Task 1 finds out first. Tk's own CI runs its aqua tests on `macos-15` |
 | Compiling FFmpeg is slow or breaks | Slower CI | Pinned sources; a cache is a later proposal |
 | macOS asks again for folder or Keychain permission after an update (hypothesis) | Annoyance | Document if confirmed |
-| `macos-15` is retired on 2027-11-29 | The build stops | Move the runner before that |
+| `macos-15` is deprecated from 2027-08-02 and retired on 2027-11-29 | The tests and the build stop | Move the runner before that |
 
 ## 7. Implementation Tasks (in order)
 
 Each task is small and keeps Windows and Linux green.
 
-1. **Tests on macOS.** Add `macos-26` to `checks.yml`, with the `macos-15` fallback; fix tests that assume another system.
+1. **Tests on macOS.** Add `macos-15` to `checks.yml`; fix tests that assume another system.
    *Accept:* all tests pass on three systems, and no window test is skipped on macOS.
 2. **Window adjustments** (FR-005), with tests.
    *Accept:* on macOS, the Quit command calls `close()` and asks for confirmation during a download; Control-click opens the link menu; nothing changes on the other systems.
@@ -200,10 +198,11 @@ The owner approved this feature, ADR 008 and the changes of §9 in writing on 20
 2. **Macs:** Apple Silicon only (arm64, macOS 12 or later). No Intel build.
 3. **First opening:** accept the steps of FR-004 in place of "right click → Open".
 4. **Scope:** same Tkinter window, delivered as `dubilant.app` inside a `.zip` with FFmpeg and Deno inside; no Apple signing or notarization, only the local ad-hoc signature PyInstaller applies; the README explains the first opening (Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim, then the Mac password).
+5. **Test runner (2026-12-16):** the CI tests macOS on `macos-15` only. The owner removed `macos-26` (first planned for the tests) after three runs in which GitHub did not give a machine, and a fallback job did not work: the cancelled job left the reusable `Checks` workflow red and skipped `Binaries`. macOS 26 is therefore **not tested by CI**; it stays supported as "macOS 12 or later", unverified. GitHub has announced the deprecation of the `macos-15` runner image from 2027-08-02 and its end of support on 2027-11-29: move the runner before that.
 
 ## 11. Implementation Status
 
-Tasks 1 to 7 are implemented in the repository and checked on Linux (tests, lint, types, workflow syntax). Everything that runs only on macOS (CI jobs on `macos-26` and `macos-15`, including the fallback between them and how GitHub reports a `continue-on-error` job that was never acquired, the FFmpeg compilation, the `.app` build, signing, `ditto`, the smoke test) is **not verified yet**: the first CI run decides it. Task 8 belongs to a person with a Mac.
+Tasks 1 to 7 are implemented in the repository and checked on Linux (tests, lint, types, workflow syntax). Everything that runs only on macOS (CI jobs on `macos-15`, the FFmpeg compilation, the `.app` build, signing, `ditto`, the smoke test) is **not verified yet**: the first CI run decides it. Task 8 belongs to a person with a Mac.
 
 ### Manual checklist on a Mac (task 8)
 

@@ -1,7 +1,7 @@
 name: Checks
 
-# Reusable quality gates: tests on Ubuntu, Windows and macOS (macos-26, falling back to
-# macos-15), lint/format/types on Ubuntu.
+# Reusable quality gates: tests on Ubuntu, Windows and macOS (macos-15, Apple Silicon), lint/format/
+# types on Ubuntu. The macOS runner is the one that builds the app (see F005 §10).
 
 on:
   workflow_call:
@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-15]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,6 +38,11 @@ jobs:
         with:
           version: "0.13.10"
           enable-cache: false
+      - name: Use the Python that uv manages (macOS)
+        if: runner.os == 'macOS'
+        # F005: the runner's own Python is a newer, system one. The one uv downloads has Tkinter
+        # and a macOS 11 deployment target.
+        run: echo "UV_MANAGED_PYTHON=1" >> "$GITHUB_ENV"
       - name: Install locked dependencies
         run: uv sync --locked
       # The window tests need a display. CI must run them, never skip them:
@@ -55,105 +60,12 @@ jobs:
         env:
           DUBILANT_REQUIRE_GUI_TESTS: "1"
         run: uv run pytest
-
-  # macOS tests run on macos-26 and fall back to macos-15 only when macos-26 never starts
-  # (GitHub had no free macOS arm64 machine: "The job was not acquired by Runner"). A test
-  # failure on macos-26 is a real failure and does not fall back. The "Tests (macOS)" job
-  # below decides; it reads what the jobs wrote, not their status, because continue-on-error
-  # hides the status of the macos-26 job.
-  tests-macos-26:
-    name: Tests (macos-26)
-    continue-on-error: true
-    outputs:
-      started: ${{ steps.started.outputs.started }}
-      passed: ${{ steps.passed.outputs.passed }}
-    runs-on: macos-26
-    permissions:
-      contents: read
-    steps:
-      # Set first: if the runner never starts (no macOS machine free), this stays empty.
-      - name: Note that the runner started
-        id: started
-        run: echo "started=true" >> "$GITHUB_OUTPUT"
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.10"
-          enable-cache: false
-      - name: Use the Python that uv manages
-        # F005: the runner's own Python is a newer, system one. The one uv downloads has Tkinter
-        # and a macOS 11 deployment target.
-        run: echo "UV_MANAGED_PYTHON=1" >> "$GITHUB_ENV"
-      - name: Install locked dependencies
-        run: uv sync --locked
       # macOS has a desktop session on the runner: no virtual display is needed.
       - name: Run tests (macOS)
+        if: runner.os == 'macOS'
         env:
           DUBILANT_REQUIRE_GUI_TESTS: "1"
         run: uv run pytest
-      - name: Note that the tests passed
-        id: passed
-        run: echo "passed=true" >> "$GITHUB_OUTPUT"
-
-  tests-macos-15:
-    name: Tests (macos-15, fallback)
-    needs: tests-macos-26
-    if: ${{ !cancelled() && needs.tests-macos-26.outputs.started != 'true' }}
-    runs-on: macos-15
-    permissions:
-      contents: read
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.10"
-          enable-cache: false
-      - name: Use the Python that uv manages
-        # F005: the runner's own Python is a newer, system one. The one uv downloads has Tkinter
-        # and a macOS 11 deployment target.
-        run: echo "UV_MANAGED_PYTHON=1" >> "$GITHUB_ENV"
-      - name: Install locked dependencies
-        run: uv sync --locked
-      # macOS has a desktop session on the runner: no virtual display is needed.
-      - name: Run tests (macOS)
-        env:
-          DUBILANT_REQUIRE_GUI_TESTS: "1"
-        run: uv run pytest
-
-  tests-macos:
-    name: Tests (macOS)
-    needs: [tests-macos-26, tests-macos-15]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    permissions: {}
-    steps:
-      - name: Decide
-        env:
-          STARTED_26: ${{ needs.tests-macos-26.outputs.started }}
-          PASSED_26: ${{ needs.tests-macos-26.outputs.passed }}
-          RESULT_15: ${{ needs.tests-macos-15.result }}
-        run: |
-          if [ "$PASSED_26" = "true" ]; then
-            echo "macos-26 passed."
-          elif [ "$STARTED_26" = "true" ]; then
-            echo "The tests failed on macos-26."
-            exit 1
-          elif [ "$RESULT_15" = "success" ]; then
-            echo "macos-26 never started; macos-15 passed."
-          else
-            echo "macos-26 never started and macos-15 did not pass (result: $RESULT_15)."
-            exit 1
-          fi
 
   quality:
     name: Ruff and Pyrefly

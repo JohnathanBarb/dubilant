@@ -765,51 +765,33 @@ def test_ci_builds_macos_only_on_the_explicit_apple_silicon_label() -> None:
 
     assert "os: macos-15\n            label: macos-arm64" in binaries
     assert "macos-latest" not in binaries + checks
-    assert "macos-26" in checks and "macos-13" not in binaries + checks
+    assert "macos-15" in checks and "macos-13" not in binaries + checks
     assert 'exe: ".app"' in binaries
 
 
 def test_the_mac_jobs_and_the_justfile_use_the_python_that_uv_manages() -> None:
-    export = 'echo "UV_MANAGED_PYTHON=1" >> "$GITHUB_ENV"'
-    binaries = workflow("build-binaries.yml")
-    managed = binaries.split("Use the Python that uv manages (macOS)", 1)[1].split("- name:", 1)[0]
-    assert "if: runner.os == 'macOS'\n" in managed and export in managed
-    assert binaries.index("uv manages") < binaries.index("uv sync")
-
-    # Both macOS test jobs (macos-26 and its macos-15 fallback) only run on a Mac, so no `if`.
-    checks = workflow("checks.yml")
-    steps = checks.split("Use the Python that uv manages")[1:]
-    assert len(steps) == 2
-    for step in steps:
-        assert export in step.split("- name:", 1)[0]
-        assert step.index("uv sync") > 0
+    step = "if: runner.os == 'macOS'\n"
+    for name in ("checks.yml", "build-binaries.yml"):
+        text = workflow(name)
+        managed = text.split("Use the Python that uv manages (macOS)", 1)[1].split("- name:", 1)[0]
+        assert step in managed and 'echo "UV_MANAGED_PYTHON=1" >> "$GITHUB_ENV"' in managed
+        # Before the first uv command that picks a Python.
+        assert text.index("uv manages") < text.index("uv sync")
     justfile = (ROOT / "Justfile").read_text(encoding="utf-8")
     assert 'export UV_MANAGED_PYTHON := if os() == "macos" { "1" } else {' in justfile
 
 
-def test_macos_tests_fall_back_to_macos_15_only_when_macos_26_never_starts() -> None:
+def test_macos_tests_run_only_on_macos_15_without_fallback_jobs() -> None:
     checks = workflow("checks.yml")
-    first = checks.split("\n  tests-macos-26:\n", 1)[1].split("\n  tests-macos-15:\n", 1)[0]
-    second = checks.split("\n  tests-macos-15:\n", 1)[1].split("\n  tests-macos:\n", 1)[0]
-    gate = checks.split("\n  tests-macos:\n", 1)[1].split("\n  quality:\n", 1)[0]
+    matrix = checks.split("matrix:", 1)[1].split("steps:", 1)[0]
 
-    assert "runs-on: macos-26" in first and "continue-on-error: true" in first
-    assert 'echo "started=true" >> "$GITHUB_OUTPUT"' in first
-    assert 'echo "passed=true" >> "$GITHUB_OUTPUT"' in first
-    # The started note comes before any step that can fail, the passed note after the tests.
-    assert first.index("started=true") < first.index("actions/checkout")
-    assert first.index("uv run pytest") < first.index("passed=true")
-
-    # The fallback runs on macos-15 and only when macos-26 never began (a real failure stays red).
-    assert "runs-on: macos-15" in second and "needs: tests-macos-26" in second
-    assert "needs.tests-macos-26.outputs.started != 'true'" in second
-    assert "!cancelled()" in second
-
-    # The single check other jobs depend on fails when macos-26 ran and failed.
-    assert "if: ${{ always() }}" in gate and "needs: [tests-macos-26, tests-macos-15]" in gate
-    assert gate.index('"$STARTED_26" = "true"') < gate.index('"$RESULT_15" = "success"')
-    assert "exit 1" in gate
-    assert "macos-latest" not in checks and "macos-15-intel" not in checks
+    assert "macos-15" in matrix
+    # macos-26 was removed (GitHub gave no machine three times); the Intel labels are never used.
+    assert "macos-26" not in checks and "macos-26" not in workflow("build-binaries.yml")
+    assert "-intel" not in checks and "-large" not in checks
+    # One job for all systems: no fallback job and nothing that hides a failed job.
+    assert "continue-on-error" not in checks
+    assert "tests-macos" not in checks and "fallback" not in checks.lower()
 
 
 def test_ci_compiles_ffmpeg_before_building_the_app_and_never_uses_the_secret_library() -> None:

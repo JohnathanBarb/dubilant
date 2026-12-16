@@ -97,7 +97,7 @@ Negative:
 - The first opening needs several steps (F005 FR-004). Since macOS 15, right click → Open no longer works.
 - PyInstaller replaces Deno's developer signature with an ad-hoc one. Deno should still run; the self-test must prove it.
 - `macos-15` must be replaced before 2027-11-29.
-- The macOS tests run on `macos-26` and fall back to `macos-15` (arm64) only when `macos-26` never starts, because GitHub had no free machine twice. A test failure on `macos-26` does not fall back. Not verified on GitHub: how a `continue-on-error` job that was never acquired is reported.
+- The macOS tests and the build both run on `macos-15` (arm64). `macos-26` was removed by the owner on 2026-12-16 after three CI runs in which GitHub did not give a machine, and a fallback job did not work (the cancelled job turned the reusable `Checks` workflow red and skipped `Binaries`). macOS 26 is not tested by CI; it is still covered by "macOS 12 or later", unverified. GitHub announced the `macos-15` image deprecation from 2027-08-02.
 
 ## Constraints
 
