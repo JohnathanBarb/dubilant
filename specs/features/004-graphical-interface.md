@@ -2,7 +2,7 @@
 
 - **ID:** F004
 - **Status:** Approved
-- **Version:** 1.2.1 (1.2.1 keeps the text of the Linux executable readable; 1.2.0 removed the files of a failed download and recorded the Linux font limitation)
+- **Version:** 1.3.0 (1.3.0 brings the window to macOS Apple Silicon, F005; 1.2.1 keeps the text of the Linux executable readable; 1.2.0 removed the files of a failed download and recorded the Linux font limitation)
 - **Priority:** High
 - **Related:** ADR 007; F001 (download, inspect, formats, progress), F002 (browser cookies), F003 (standalone executables)
 
@@ -27,7 +27,7 @@ Add a desktop window to `dubilant` that offers everything the CLI does, for peop
 - Translating the CLI, or a translation framework for the window.
 - Choosing a format by its ID (the CLI does not offer it either).
 - Installers, Start-menu entries, Linux `.desktop` files and file associations.
-- macOS.
+- macOS Intel, and Linux or Windows arm64. (macOS Apple Silicon is in scope since F005; ADR 008.)
 - Opening the output folder in the file manager (deferred by the owner).
 
 ## 4. User Interface
@@ -136,6 +136,7 @@ Every `DubilantError` is shown in the status area and in a dialog with a message
 - When no display is available, or Tk cannot be imported, `dubilant gui` prints one English line (`No graphical display is available. Use 'dubilant --help' for terminal commands.` or `The window needs Tkinter, which this Python installation does not include.`) and exits with code 1, without a traceback.
 - On Windows the archive contains `dubilant-gui.exe`, a windowed launcher that starts `dubilant.exe gui` from its own folder with `CREATE_NO_WINDOW` and exits. If `dubilant.exe` is missing it shows a message box and exits with code 1.
 - On Windows the window enables DPI awareness before creating Tk, if manual testing shows blurry text without it.
+- On macOS (F005) the application `dubilant.app` shows the window when opened without arguments, and runs the CLI when given arguments. Cmd+Q, the application menu and the Dock go through the same close confirmation (`::tk::mac::Quit`), and Control-click opens the link menu like the secondary click.
 
 ### FR-009: Cancellable download port
 
@@ -210,7 +211,7 @@ presentation/
 | FR-002 build | `build.py build` checks that `_tkinter`, the Tcl/Tk libraries and their data are in the executable. On Windows it adds `--hide-console hide-early` to `dubilant.exe` and builds `dubilant-gui.exe` (`--onefile --windowed`, from `packaging/gui_launcher.py`). |
 | FR-003 glibc | No change; the Tcl/Tk libraries measured need glibc 2.15. |
 | FR-007 smoke | Additions in §7. The Linux smoke step runs under `xvfb-run -a`, after installing `xvfb` if the runner lacks it. |
-| FR-008 contents | The Windows archive adds `dubilant-gui.exe`. The Linux archive is unchanged. |
+| FR-008 contents | The Windows archive adds `dubilant-gui.exe`. The Linux archive is unchanged. The macOS archive holds `dubilant.app` (F005). |
 | FR-009 release | No workflow input changes. The release notes mention the window. |
 | FR-012 docs | README: how to open the window ("Windows: abra `dubilant-gui.exe`"; "Linux: `./dubilant` sem argumentos"), the display requirement on Linux, and the SmartScreen warning for both executables. |
 | CI (`checks.yml`) | Linux pytest under `xvfb-run -a` with `DUBILANT_REQUIRE_GUI_TESTS=1`; Windows pytest with the same variable. |
@@ -283,6 +284,7 @@ Verified while writing this draft (Linux x86_64, outside the project, in a tempo
 
 Not verified:
 - A Tk window on a real display, its look on Linux and Windows, and HiDPI on Windows.
+- Anything on macOS: the look of the window in light and dark mode, Cmd+Q, Control-click and the first opening (F005 §11 lists the manual checks).
 - Anything on Windows: the size of Tk and of the launcher, start time, `--hide-console` on Windows 10, `CREATE_NO_WINDOW` with a onefile child, and Defender or SmartScreen.
 - The Tk version in the CPython 3.13 that CI installs.
 - Xvfb availability on the `ubuntu-22.04` runner.

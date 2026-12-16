@@ -556,6 +556,53 @@ def test_the_link_field_has_a_menu_to_cut_copy_and_paste(app: Harness) -> None:
     assert app.window.url_var.get() == "abc"
 
 
+def test_on_a_mac_quitting_goes_through_the_confirmation(
+    root: tkinter.Tk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(window, "_is_aqua", lambda root: True)
+    harness = Harness(root, tmp_path)
+    harness.downloader.release.clear()
+    harness.download()
+    harness.wait_until(lambda: harness.window.progress_var.get() != "")
+
+    # What Tk calls for Cmd+Q, the application menu and the Dock.
+    root.tk.call(window.MAC_QUIT_COMMAND)
+
+    assert harness.dialogs.questions == [texts.QUIT_QUESTION]
+    assert not harness.destroyed()
+    harness.downloader.release.set()
+    harness.downloader.cleanup.set()
+
+
+def test_on_a_mac_control_click_opens_the_link_menu(
+    root: tkinter.Tk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(window, "_is_aqua", lambda root: True)
+    harness = Harness(root, tmp_path)
+    popups: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        harness.window.link_menu, "tk_popup", lambda x, y: popups.append((x, y)), raising=False
+    )
+    root.deiconify()
+    root.update()
+
+    harness.window.url_entry.event_generate("<Control-Button-1>", x=3, y=3)
+
+    assert len(popups) == 1
+    assert harness.window.url_entry.bind("<Control-Button-1>")
+
+
+def test_quit_and_control_click_are_left_alone_on_the_other_systems(
+    root: tkinter.Tk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Also true on a real Mac, where this test pretends to be another system.
+    monkeypatch.setattr(window, "_is_aqua", lambda root: False)
+    harness = Harness(root, tmp_path)
+
+    assert not root.tk.call("info", "commands", window.MAC_QUIT_COMMAND)
+    assert not harness.window.url_entry.bind("<Control-Button-1>")
+
+
 def test_tk_dialogs_are_in_portuguese(root: tkinter.Tk) -> None:
     TkDialogs(root)
 

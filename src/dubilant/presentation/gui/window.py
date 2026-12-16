@@ -34,8 +34,15 @@ POLL_MS = 100
 CLOSE_TIMEOUT_SECONDS = 60.0
 MINIMUM_SIZE = (760, 560)
 
+MAC_QUIT_COMMAND = "::tk::mac::Quit"
+
 type ServicesFactory = Callable[..., Services]
 type Outcome = MediaInfo | DownloadResult | tuple[BrowserAvailability, ...]
+
+
+def _is_aqua(root: tk.Tk) -> bool:
+    """The native macOS interface of Tk (Tk's name for it is "aqua")."""
+    return str(root.tk.call("tk", "windowingsystem")) == "aqua"
 
 
 class Operation(StrEnum):
@@ -126,6 +133,11 @@ class MainWindow:
         width, height = (self._pixels(size) for size in MINIMUM_SIZE)
         root.minsize(min(width, root.winfo_screenwidth()), min(height, root.winfo_screenheight()))
         root.protocol("WM_DELETE_WINDOW", self.close)
+        self._aqua = _is_aqua(root)
+        if self._aqua:
+            # Cmd+Q, the application menu and the Dock would otherwise make Tk exit at once,
+            # without the question about a running download and without the cleanup.
+            root.createcommand(MAC_QUIT_COMMAND, self.close)
         self._build()
         self._show_busy(False)
         self._poll_id = root.after(POLL_MS, self._poll)
@@ -156,6 +168,11 @@ class MainWindow:
         self.url_entry.grid(row=0, column=1, columnspan=2, sticky="ew")
         self.url_entry.bind("<Return>", lambda event: self.inspect())
         self.url_entry.bind("<Button-3>", self._open_link_menu)
+        if self._aqua:
+            # A Mac's one-button mouse: Control-click is the secondary click. Tk on the Mac may
+            # already turn it into Button-3 (a hypothesis, not seen on a real Mac); if so this
+            # bind is redundant. It stays until someone checks on a real Mac.
+            self.url_entry.bind("<Control-Button-1>", self._open_link_menu_on_control_click)
         self.url_entry.focus_set()
         self.link_menu = tk.Menu(self.root, tearoff=False)
         for label, action in (
@@ -279,6 +296,11 @@ class MainWindow:
     def _open_link_menu(self, event: "tk.Event[ttk.Entry]") -> None:
         self.url_entry.focus_set()
         self.link_menu.tk_popup(event.x_root, event.y_root)
+
+    def _open_link_menu_on_control_click(self, event: "tk.Event[ttk.Entry]") -> str:
+        self._open_link_menu(event)
+        # The field's own click handling would move the cursor and clear the selection.
+        return "break"
 
     def show_help(self) -> None:
         self._dialogs.inform(texts.BROWSER, texts.BROWSER_HELP)

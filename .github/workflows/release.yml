@@ -1,7 +1,7 @@
 name: Release
 
 # Manual release: computes the version, runs every gate, builds and smoke-tests
-# both binaries, and only then commits "Release vX.Y.Z", tags it and publishes
+# the binaries for Linux, Windows and macOS, and only then commits "Release vX.Y.Z", tags it and publishes
 # a GitHub Release. If anything fails before the publish job, nothing is published.
 #
 # Pushing to the protected main branch uses the RELEASE_DEPLOY_KEY deploy key
@@ -157,6 +157,8 @@ jobs:
           sha256sum -c SHA256SUMS
           test -f "dubilant-$RELEASE_VERSION-linux-x86_64.tar.gz"
           test -f "dubilant-$RELEASE_VERSION-windows-x86_64.zip"
+          test -f "dubilant-$RELEASE_VERSION-macos-arm64.zip"
+          test -f "dubilant-$RELEASE_VERSION-macos-ffmpeg-source.tar"
       - name: Apply version and check that only the version changed
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -205,8 +207,10 @@ jobs:
           gh release create "v$RELEASE_VERSION" \
             "release/dubilant-$RELEASE_VERSION-linux-x86_64.tar.gz" \
             "release/dubilant-$RELEASE_VERSION-windows-x86_64.zip" \
+            "release/dubilant-$RELEASE_VERSION-macos-arm64.zip" \
+            "release/dubilant-$RELEASE_VERSION-macos-ffmpeg-source.tar" \
             release/SHA256SUMS \
             --verify-tag \
             --title "dubilant v$RELEASE_VERSION" \
-            --notes "Janela gráfica: no Windows, abra dubilant-gui.exe; no Linux, rode ./dubilant sem argumentos." \
+            --notes "Janela gráfica: no Windows, abra dubilant-gui.exe; no Linux, rode ./dubilant sem argumentos; no macOS (Apple Silicon, macOS 12 ou mais novo), abra dubilant.app (leia no README como abrir pela primeira vez). O arquivo macos-ffmpeg-source.tar traz o código-fonte do FFmpeg do macOS." \
             --generate-notes

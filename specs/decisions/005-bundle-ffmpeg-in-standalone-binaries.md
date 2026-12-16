@@ -1,6 +1,6 @@
 # ADR 005 — Bundle FFmpeg Inside the Standalone Binaries
 
-**Status:** Accepted
+**Status:** Accepted for Linux and Windows. macOS uses an FFmpeg compiled from source instead; see [ADR 008](008-macos-binary.md).
 **Date:** 2026-12-12
 **Supersedes:** two points of ADR 004: "Do not bundle FFmpeg" and the constraint "Nothing under `src/` may depend on PyInstaller or on being frozen". The rest of ADR 004 stays in force.
 

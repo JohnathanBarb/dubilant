@@ -1,6 +1,6 @@
 # ADR 004 — Distribute Standalone Binaries with PyInstaller
 
-**Status:** Accepted, partially superseded by [ADR 005](005-bundle-ffmpeg-in-standalone-binaries.md) (FFmpeg is now bundled, and FFmpeg discovery under `src/` looks at whether the program is frozen)
+**Status:** Accepted, partially superseded for macOS by [ADR 008](008-macos-binary.md) (onedir `.app`; Apple signing stays out of scope), and partially superseded by [ADR 005](005-bundle-ffmpeg-in-standalone-binaries.md) (FFmpeg is now bundled, and FFmpeg discovery under `src/` looks at whether the program is frozen)
 **Date:** 2026-12-12
 
 ## Context
@@ -37,4 +37,4 @@ Negative:
 - PyInstaller must not become a runtime dependency or enter the default environment.
 - Nothing under `src/` may depend on PyInstaller or on being frozen.
 - Workflows must not run live downloads or use accounts or cookies.
-- macOS, arm64 and code signing require a new feature specification.
+- Code signing, and arm64 on Linux and Windows, require a new feature specification. macOS Apple Silicon is specified in F005 and [ADR 008](008-macos-binary.md); Apple signing and notarization stay out of scope.

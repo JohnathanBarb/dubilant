@@ -1,7 +1,9 @@
 name: Build binaries
 
-# Reusable: builds the standalone executables natively on Linux and Windows,
-# runs offline smoke tests, packages them and produces SHA256SUMS.
+# Reusable: builds the standalone programs natively on Linux, Windows and macOS (Apple
+# Silicon, dubilant.app), runs offline smoke tests, packages them and produces SHA256SUMS.
+# On macOS the FFmpeg is compiled here from pinned, verified sources (ADR 008), and the
+# release also gets the archive with those sources.
 # Nothing here publishes anything.
 
 on:
@@ -42,6 +44,12 @@ jobs:
             label: windows-x86_64
             exe: ".exe"
             secretstorage: forbidden
+          # Apple Silicon only (ADR 008). The label is explicit on purpose: a runner whose
+          # architecture changes silently would change what is shipped.
+          - os: macos-15
+            label: macos-arm64
+            exe: ".app"
+            secretstorage: forbidden
     defaults:
       run:
         shell: bash
@@ -56,6 +64,11 @@ jobs:
         with:
           version: "0.13.10"
           enable-cache: false
+      - name: Use the Python that uv manages (macOS)
+        if: runner.os == 'macOS'
+        # F005: the runner's own Python is a newer, system one. The one uv downloads has Tkinter
+        # and a macOS 11 deployment target.
+        run: echo "UV_MANAGED_PYTHON=1" >> "$GITHUB_ENV"
       - name: Apply release version
         if: inputs.version != ''
         env:
@@ -66,11 +79,14 @@ jobs:
       - name: Install locked dependencies (Linux, with browser-cookies extra)
         if: runner.os == 'Linux'
         run: uv sync --locked --group build --extra browser-cookies
-      - name: Install locked dependencies (Windows)
-        if: runner.os == 'Windows'
+      - name: Install locked dependencies (Windows and macOS)
+        if: runner.os != 'Linux'
         run: uv sync --locked --group build
-      - name: Download FFmpeg (pinned archive, SHA256 verified)
+      - name: Download FFmpeg (pinned archives, SHA256 verified; sources on macOS)
         run: uv run --no-sync python packaging/build.py fetch-ffmpeg
+      - name: Compile FFmpeg from source (macOS)
+        if: runner.os == 'macOS'
+        run: uv run --no-sync python packaging/build.py compile-ffmpeg
       - name: Build executable
         env:
           SECRETSTORAGE: ${{ matrix.secretstorage }}
@@ -82,6 +98,8 @@ jobs:
         if: runner.os == 'Linux'
         run: command -v xvfb-run || { sudo apt-get update && sudo apt-get install --yes xvfb; }
       - name: Smoke test (offline)
+        # On macOS the smoke test runs on the final zip, after packaging.
+        if: runner.os != 'macOS'
         env:
           EXE: ${{ matrix.exe }}
         run: |
@@ -95,6 +113,14 @@ jobs:
         env:
           EXE: ${{ matrix.exe }}
         run: uv run --no-sync python packaging/build.py package "dist/dubilant$EXE" --out-dir release
+      - name: Smoke test the final zip (offline, macOS)
+        if: runner.os == 'macOS'
+        run: |
+          version="$(uv version --short)"
+          uv run --no-sync python packaging/build.py smoke "release/dubilant-$version-macos-arm64.zip"
+      - name: Archive the FFmpeg source (macOS)
+        if: runner.os == 'macOS'
+        run: uv run --no-sync python packaging/build.py package-ffmpeg-source --out-dir release
       - name: Upload archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -123,8 +149,11 @@ jobs:
           ls -l
           test "$(ls dubilant-*-linux-x86_64.tar.gz | wc -l)" = 1
           test "$(ls dubilant-*-windows-x86_64.zip | wc -l)" = 1
-          test "$(ls | wc -l)" = 2
-          sha256sum dubilant-*-linux-x86_64.tar.gz dubilant-*-windows-x86_64.zip > SHA256SUMS
+          test "$(ls dubilant-*-macos-arm64.zip | wc -l)" = 1
+          test "$(ls dubilant-*-macos-ffmpeg-source.tar | wc -l)" = 1
+          test "$(ls | wc -l)" = 4
+          sha256sum dubilant-*-linux-x86_64.tar.gz dubilant-*-windows-x86_64.zip \
+            dubilant-*-macos-arm64.zip dubilant-*-macos-ffmpeg-source.tar > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
       - name: Upload release assets

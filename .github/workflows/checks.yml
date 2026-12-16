@@ -1,6 +1,6 @@
 name: Checks
 
-# Reusable quality gates: tests on Ubuntu and Windows, lint/format/types on Ubuntu.
+# Reusable quality gates: tests on Ubuntu, Windows and macOS, lint/format/types on Ubuntu.
 
 on:
   workflow_call:
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-26]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,6 +37,11 @@ jobs:
         with:
           version: "0.13.10"
           enable-cache: false
+      - name: Use the Python that uv manages (macOS)
+        if: runner.os == 'macOS'
+        # F005: the runner's own Python is a newer, system one. The one uv downloads has Tkinter
+        # and a macOS 11 deployment target.
+        run: echo "UV_MANAGED_PYTHON=1" >> "$GITHUB_ENV"
       - name: Install locked dependencies
         run: uv sync --locked
       # The window tests need a display. CI must run them, never skip them:
@@ -51,6 +56,12 @@ jobs:
         run: xvfb-run -a uv run pytest
       - name: Run tests (Windows)
         if: runner.os == 'Windows'
+        env:
+          DUBILANT_REQUIRE_GUI_TESTS: "1"
+        run: uv run pytest
+      # macOS has a desktop session on the runner: no virtual display is needed.
+      - name: Run tests (macOS)
+        if: runner.os == 'macOS'
         env:
           DUBILANT_REQUIRE_GUI_TESTS: "1"
         run: uv run pytest

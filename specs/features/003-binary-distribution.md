@@ -2,10 +2,10 @@
 
 - **ID:** F003
 - **Status:** Approved
-- **Version:** 1.2.0 (1.1.0 bundles FFmpeg, ADR 005; 1.2.0 bundles Deno and the YouTube solver scripts, ADR 006; 1.3.0 adds the desktop window, ADR 007)
+- **Version:** 1.2.0 (1.1.0 bundles FFmpeg, ADR 005; 1.2.0 bundles Deno and the YouTube solver scripts, ADR 006; 1.3.0 adds the desktop window, ADR 007; 1.4.0 adds macOS Apple Silicon, F005 and ADR 008)
 - **Priority:** High
 - **Target release:** 1.0.0 (first published release); bundled FFmpeg and Deno in the release after it
-- **Related:** ADR 004, ADR 005, ADR 006, ADR 007; F002 (optional `secretstorage` extra); F004 (desktop window)
+- **Related:** ADR 004, ADR 005, ADR 006, ADR 007, ADR 008; F002 (optional `secretstorage` extra); F004 (desktop window); F005 (macOS)
 
 ## 1. Overview
 
@@ -24,10 +24,10 @@ The executable is produced with PyInstaller in `--onefile` mode (ADR 004) and ca
 
 ## 3. Non-goals
 
-- macOS and Linux/Windows arm64 builds.
-- Windows code signing and macOS notarization (documented as a risk; possible follow-up feature).
+- Linux and Windows arm64 builds, and macOS Intel builds. (macOS Apple Silicon is in scope since F005; ADR 008.)
+- Windows code signing, and Apple signing and notarization of the macOS application (documented as a risk; possible follow-up feature). The macOS application only has the local ad-hoc signature that PyInstaller applies.
 - Linux compatibility below glibc 2.35 (for example RHEL 8/9 through a manylinux container).
-- GPL or nonfree FFmpeg builds, and building FFmpeg in this repository.
+- GPL or nonfree FFmpeg builds, and building FFmpeg in this repository for Linux and Windows. (The macOS FFmpeg is compiled in this project's CI from pinned official sources; F005 and ADR 008.)
 - Installers, auto-update, package-manager packages, PyPI publication.
 - Any change to CLI interfaces, any runtime dependency other than `yt-dlp-ejs` (FR-013), and any change to `src/` other than FR-005 and FR-013. The desktop window and its `gui` command are specified in F004; this feature only packages them.
 - Live downloads in any workflow.
@@ -56,17 +56,19 @@ The executable is produced with PyInstaller in `--onefile` mode (ADR 004) and ca
 |---|---|---|
 | Linux x86_64 | `ubuntu-22.04` (glibc 2.35) | `dubilant-X.Y.Z-linux-x86_64.tar.gz` |
 | Windows x86_64 | `windows-latest` | `dubilant-X.Y.Z-windows-x86_64.zip` |
+| macOS arm64 (Apple Silicon), macOS 12 or later | `macos-15` | `dubilant-X.Y.Z-macos-arm64.zip` (holds `dubilant.app`) and `dubilant-X.Y.Z-macos-ffmpeg-source.tar` |
 
 - Each binary is built on its native runner with Python 3.13.
 - The Linux binary requires glibc 2.35 or newer; the workflow fails if the executable or any shared library bundled into it (read from PyInstaller's `Analysis-00.toc`) references a newer glibc symbol version (`packaging/build.py glibc`). The check fails if the FFmpeg files of FR-005 or Deno of FR-013 are not part of that analysis.
+- macOS (F005, ADR 008): the application is built in onedir windowed mode, not `--onefile`; the glibc check does not apply; the build job compiles FFmpeg first and the smoke test runs on the final zip.
 - If `ubuntu-22.04` is retired by GitHub, the runner choice must be revisited through a new decision before changing it.
 
 ### FR-004: `secretstorage` in the Linux binary
 
 - The Linux binary is built with the `browser-cookies` extra (`uv sync --locked --group build --extra browser-cookies`) so that `--cookies-from-browser` can use the desktop keyring. A frozen executable cannot install the extra afterwards.
-- The Windows binary is built without the extra, and `secretstorage` must not be bundled in it.
+- The Windows and macOS binaries are built without the extra, and `secretstorage` must not be bundled in them.
 - This is a packaging exception for the executable only. F002 behavior is unchanged: cookies are used only when `--cookies-from-browser` is passed, and the extra remains optional and Linux-only for Python installations.
-- The build verifies the policy: `secretstorage` appears in the frozen-module table on Linux and PyInstaller does not report it as a missing module; it is absent on Windows.
+- The build verifies the policy: `secretstorage` appears in the frozen-module table on Linux and PyInstaller does not report it as a missing module; it is absent on Windows and macOS.
 
 ### FR-005: FFmpeg
 
@@ -77,6 +79,7 @@ Both executables contain `ffmpeg`, `ffprobe` and their shared libraries under `f
 - **Build gate:** the build fails if any of those files is missing from the executable, or if an FFmpeg library is in it twice.
 - **Discovery:** the frozen program prefers the bundled FFmpeg over `PATH` and passes its directory to yt-dlp as `ffmpeg_location`. Python installations keep using `PATH` only.
 - **Review:** the pin is checked at every release. Month-end autobuilds are kept for two years.
+- **macOS (F005, ADR 008):** BtbN has no macOS build, so the macOS FFmpeg (with LAME and Opus) is compiled in the build job from the official sources pinned in `packaging/ffmpeg.toml` (`[macos-source.*]`), each checked against its SHA256 before extraction. It must be LGPL, with MP3, Opus and HTTPS, arm64, linking only to system libraries.
 
 ### FR-006: Continuous integration
 
@@ -88,7 +91,7 @@ Both executables contain `ffmpeg`, `ffprobe` and their shared libraries under `f
 
 ### FR-007: Reusable binary build and offline smoke test
 
-`build-binaries.yml` (`workflow_call`) builds both binaries, runs the smoke test on each, packages them and produces `SHA256SUMS`. The smoke test uses no network and downloads no media:
+`build-binaries.yml` (`workflow_call`) builds the binaries for every target (Linux, Windows and macOS), runs the smoke test on each, packages them and produces `SHA256SUMS`. The smoke test uses no network and downloads no media:
 
 - `dubilant --version` prints exactly `dubilant <version in pyproject.toml>`.
 - `dubilant --help` exits 0, shows `Usage: dubilant` and lists `inspect`, `formats`, `download`, `browsers` and `gui`.
@@ -105,7 +108,8 @@ The smoke test runs the executable with a plain-output environment: variables th
 ### FR-008: Package contents
 
 - Each archive contains one top-level directory named like the archive without its extension, holding only the executable (`dubilant` or `dubilant.exe`), `LICENSE`, `README.md`, `THIRD_PARTY_NOTICES.md` and `licenses/` (LGPL v3, GPL v3, Deno, V8, ICU, Apache 2.0 and yt-dlp-ejs texts). The Windows archive also holds `dubilant-gui.exe` (FR-002). No separate FFmpeg or Deno files.
-- `SHA256SUMS` lists both archives and is verifiable with `sha256sum -c SHA256SUMS`.
+- macOS: see F005 FR-003 and FR-006; the zip also holds the LAME and Opus license texts, and the release has the FFmpeg source `.tar`.
+- `SHA256SUMS` lists every archive (Linux, Windows, macOS and the FFmpeg source) and is verifiable with `sha256sum -c SHA256SUMS`.
 
 ### FR-009: Manual release workflow and versioning
 
@@ -118,8 +122,8 @@ Flow:
 
 1. **Prepare:** compute the target version (`uv version --bump <bump> --dry-run`, or the explicit version, or the current one), validate it, and fail if the tag `vX.Y.Z` already exists.
 2. **Gates:** run the same checks as CI against the base commit.
-3. **Build:** apply the version with `uv version`, build, smoke-test and package both binaries, and create `SHA256SUMS`.
-4. **Publish**, only if every earlier job succeeded: apply the same version, create the commit `Release vX.Y.Z` that changes only the version lines of `pyproject.toml` and `uv.lock`, create the annotated tag `vX.Y.Z`, push both with `git push --atomic`, then create the GitHub Release with the two archives and `SHA256SUMS`.
+3. **Build:** apply the version with `uv version`, build, smoke-test and package every binary (including the macOS application and the FFmpeg source archive), and create `SHA256SUMS`.
+4. **Publish**, only if every earlier job succeeded: apply the same version, create the commit `Release vX.Y.Z` that changes only the version lines of `pyproject.toml` and `uv.lock`, create the annotated tag `vX.Y.Z`, push both with `git push --atomic`, then create the GitHub Release with the archives of every target, the macOS FFmpeg source `.tar` and `SHA256SUMS`.
 
 If any step before publishing fails, nothing is committed, tagged or released. If the base `main` moved while the workflow was running, the atomic push is rejected and nothing is published. The first release is `1.0.0`, created with `version: 1.0.0`.
 

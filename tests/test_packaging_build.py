@@ -452,7 +452,11 @@ def test_smoke_runs_the_self_test_with_nothing_on_path(monkeypatch: pytest.Monke
     assert build.SELFTEST_VARIABLE in selftest_environments[0]
 
 
-def test_package_ships_the_license_notices(tmp_path: Path) -> None:
+def test_package_ships_the_license_notices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform == "darwin":
+        # The Mac package is a .zip made by ditto and has its own tests (test_packaging_macos.py);
+        # this one checks the .tar.gz that Linux makes.
+        monkeypatch.setattr(build, "platform_label", lambda: "linux-x86_64")
     executable = tmp_path / "dubilant"
     executable.write_bytes(b"binary")
     (tmp_path / build.LAUNCHER_NAME).write_bytes(b"launcher")
@@ -829,7 +833,10 @@ def test_ci_runs_the_window_tests_on_a_display_instead_of_skipping_them() -> Non
     checks = (ROOT / ".github" / "workflows" / "checks.yml").read_text(encoding="utf-8")
     binaries = (ROOT / ".github" / "workflows" / "build-binaries.yml").read_text(encoding="utf-8")
 
-    assert checks.count('DUBILANT_REQUIRE_GUI_TESTS: "1"') == 2
+    # Linux (virtual display), Windows, and macOS (the system display; no Xvfb there).
+    assert checks.count('DUBILANT_REQUIRE_GUI_TESTS: "1"') == 3
     assert "xvfb-run -a uv run pytest" in checks
+    macos_step = checks.split("Run tests (macOS)", 1)[1].split("- name:", 1)[0]
+    assert "xvfb" not in macos_step and "runner.os == 'macOS'" in macos_step
     assert "xvfb-run -a" in binaries
     assert binaries.index("xvfb-run -a") < binaries.index("build.py smoke")

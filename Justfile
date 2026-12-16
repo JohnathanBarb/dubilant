@@ -3,7 +3,10 @@
 
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
-executable := if os_family() == "windows" { "dist/dubilant.exe" } else { "dist/dubilant" }
+# On a Mac, use the Python that uv downloads (it has Tkinter); elsewhere keep the setting as it is.
+export UV_MANAGED_PYTHON := if os() == "macos" { "1" } else { env("UV_MANAGED_PYTHON", "0") }
+
+executable := if os_family() == "windows" { "dist/dubilant.exe" } else if os() == "macos" { "dist/dubilant.app" } else { "dist/dubilant" }
 
 # List the commands
 default:
@@ -68,6 +71,11 @@ setup-build:
 setup-build:
     uv sync --locked --group build
 
+# Install what building dubilant.app needs (Apple Silicon Mac with the Xcode command line tools)
+[macos]
+setup-build:
+    uv sync --locked --group build
+
 # Build the executable and test it (needs a display)
 [linux]
 [windows]
@@ -76,9 +84,18 @@ binary: setup-build
     uv run --no-sync python packaging/build.py build --dist-dir dist --work-dir build
     uv run --no-sync python packaging/build.py smoke {{ executable }}
 
+# Compile FFmpeg from source, build dubilant.app and test it (takes several minutes)
+[macos]
+binary: setup-build
+    uv run --no-sync python packaging/build.py fetch-ffmpeg
+    uv run --no-sync python packaging/build.py compile-ffmpeg
+    uv run --no-sync python packaging/build.py build --dist-dir dist --work-dir build --secretstorage forbidden
+    uv run --no-sync python packaging/build.py smoke {{ executable }}
+
 # Build the executable and create the release archive
 [linux]
 [windows]
+[macos]
 package: binary
     uv run --no-sync python packaging/build.py package {{ executable }} --out-dir release
 

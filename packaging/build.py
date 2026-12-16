@@ -12,19 +12,33 @@ On Windows 'build' also produces dubilant-gui.exe next to dubilant.exe (the laun
 opens the window without a terminal). 'smoke' needs a display for the window self-test; on a
 headless Linux machine run it under 'xvfb-run -a'.
 
+On macOS (Apple Silicon only, ADR 008) FFmpeg is compiled from source and the result is an
+application folder instead of one executable:
+
+    uv run --group build python packaging/build.py fetch-ffmpeg       # the three sources
+    uv run --group build python packaging/build.py compile-ffmpeg
+    uv run --group build python packaging/build.py build --secretstorage forbidden
+    uv run --group build python packaging/build.py package dist/dubilant.app --out-dir release
+    uv run --group build python packaging/build.py smoke release/dubilant-X.Y.Z-macos-arm64.zip
+    uv run --group build python packaging/build.py package-ffmpeg-source --out-dir release
+
 The script never invokes a shell. Only fetch-ffmpeg uses the network, to download the
-FFmpeg archive pinned in packaging/ffmpeg.toml and verify its SHA256 (ADR 005). Deno comes
-from the build dependency group, pinned by version and hash in uv.lock (ADR 006).
+archives pinned in packaging/ffmpeg.toml and verify their SHA256 (ADR 005, ADR 008). Deno
+comes from the build dependency group, pinned by version and hash in uv.lock (ADR 006).
 """
 
 import argparse
 import ast
+import gzip
 import hashlib
 import importlib.metadata
+import io
+import lzma
 import os
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -32,6 +46,7 @@ import tempfile
 import tomllib
 import urllib.request
 import zipfile
+import zlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,6 +93,12 @@ NOTICE_FILES = (
     ("licenses/Apache-2.0.txt", "licenses/Apache-2.0.txt"),
     ("licenses/yt-dlp-ejs-LICENSE.txt", "licenses/yt-dlp-ejs-LICENSE.txt"),
 )
+# Shipped only with the macOS application, whose FFmpeg is compiled with LAME and Opus.
+MACOS_NOTICE_FILES = (
+    ("licenses/LGPL-2.1.txt", "licenses/LGPL-2.1.txt"),
+    ("licenses/LAME-LGPL-2.0.txt", "licenses/LAME-LGPL-2.0.txt"),
+    ("licenses/Opus-LICENSE.txt", "licenses/Opus-LICENSE.txt"),
+)
 # Typer and Rich force terminal output (colors, boxes) when these are set, which is
 # the case on GitHub Actions runners. The smoke test needs plain text.
 SMOKE_UNSET_VARIABLES = (
@@ -105,6 +126,35 @@ SMOKE_VARIABLES = {
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 SMOKE_OUTPUT_LIMIT = 2000
 
+# macOS (ADR 008, F005). Only Apple Silicon is built.
+MACOS_LABEL = "macos-arm64"
+MACOS_APP = "dubilant.app"
+MACOS_PROGRAM = f"{MACOS_APP}/Contents/MacOS/dubilant"
+MACOS_BUNDLE_IDENTIFIER = "io.github.johnathanbarb.dubilant"
+MACOS_MINIMUM_SYSTEM = (12, 0, 0)
+MACOS_FFMPEG_DIR = ROOT / "build" / "ffmpeg-macos"
+# Compiled in this order: FFmpeg needs the other two.
+MACOS_SOURCE_NAMES = ("lame", "opus", "ffmpeg")
+# What a program of ours may link to: the system, nothing else (FR-006).
+MACOS_SYSTEM_PREFIXES = ("/usr/lib/", "/System/Library/")
+MACOS_FFMPEG_PROGRAMS = ("ffmpeg", "ffprobe")
+MACOS_SOURCE_ARCHIVE_BUILD_TEXT = (
+    "Corresponding source of the FFmpeg, LAME and Opus programs inside dubilant.app\n"
+    "(see THIRD_PARTY_NOTICES.md). The three archives were checked against the SHA256 in\n"
+    "packaging/ffmpeg.toml. To rebuild the programs on an Apple Silicon Mac with the Xcode\n"
+    "command line tools, put the archives in one folder and run, from a copy of the dubilant\n"
+    "sources:\n\n"
+    "    uv run --group build python packaging/build.py compile-ffmpeg --download-dir FOLDER\n"
+)
+# Mach-O files (the format of programs and libraries on macOS).
+MACHO_MAGIC_64_LITTLE_ENDIAN = b"\xcf\xfa\xed\xfe"
+MACHO_FAT_MAGICS = (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
+MACHO_CPU_TYPES = {0x0100000C: "arm64", 0x01000007: "x86_64"}
+MACHO_LC_VERSION_MIN_MACOSX = 0x24
+MACHO_LC_BUILD_VERSION = 0x32
+MACHO_PLATFORM_MACOS = 1
+MACHO_DYLIB_COMMANDS = frozenset({0x0C, 0x20, 0x80000018, 0x8000001F, 0x80000023})
+
 
 def project_version() -> str:
     with (ROOT / "pyproject.toml").open("rb") as file:
@@ -115,8 +165,10 @@ def project_version() -> str:
 
 
 def platform_label() -> str:
-    system = {"linux": "linux", "win32": "windows"}.get(sys.platform)
     machine = platform.machine().lower()
+    if sys.platform == "darwin" and machine in {"arm64", "aarch64"}:
+        return MACOS_LABEL
+    system = {"linux": "linux", "win32": "windows"}.get(sys.platform)
     if system is None or machine not in {"x86_64", "amd64"}:
         raise SystemExit(f"Unsupported build platform: {sys.platform}/{platform.machine()}")
     return f"{system}-x86_64"
@@ -306,8 +358,8 @@ def check_tk_bundle(binaries: Iterable[str], names: Iterable[str]) -> None:
     present = {name.replace("\\", "/") for name in names}
     patterns = {
         "_tkinter": r"_tkinter(\.[\w-]+)*\.(so|pyd)",
-        "Tcl library": r"(lib)?tcl[89][\d.]*t?\.(so|dll)",
-        "Tk library": r"(lib)?(tcl9)?tk[89][\d.]*t?\.(so|dll)",
+        "Tcl library": r"(lib)?tcl[89][\d.]*t?\.(so|dll|dylib)",
+        "Tk library": r"(lib)?(tcl9)?tk[89][\d.]*t?\.(so|dll|dylib)",
     }
     missing = [
         label
@@ -664,6 +716,8 @@ def smoke(executable: Path) -> None:
 def package(executable: Path, out_dir: Path) -> Path:
     version = project_version()
     label = platform_label()
+    if label == MACOS_LABEL:
+        return package_macos(executable, out_dir)
     stem = f"dubilant-{version}-{label}"
     executable_name = "dubilant.exe" if sys.platform == "win32" else "dubilant"
     members = [
@@ -698,16 +752,550 @@ def package(executable: Path, out_dir: Path) -> Path:
     return archive
 
 
+# --- macOS (ADR 008, F005) -----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class MacSource:
+    """One source archive compiled into the macOS FFmpeg."""
+
+    name: str
+    pin: FfmpegPin
+    directory: str
+
+
+def macos_sources() -> tuple[MacSource, ...]:
+    """The pinned sources, in the order they are compiled."""
+    with FFMPEG_PINS.open("rb") as file:
+        table = tomllib.load(file)["macos-source"]
+    sources: list[MacSource] = []
+    for name in MACOS_SOURCE_NAMES:
+        asset = str(table[name]["asset"])
+        pin = FfmpegPin(str(table[name]["url"]), asset, str(table[name]["sha256"]))
+        sources.append(MacSource(name, pin, re.sub(r"\.tar\.(gz|xz)$", "", asset)))
+    return tuple(sources)
+
+
+def fetch_macos_sources(download_dir: Path) -> list[Path]:
+    """Download the three sources, keeping each one only when its SHA256 matches."""
+    return [fetch_ffmpeg(download_dir, source.pin) for source in macos_sources()]
+
+
+def extract_source(archive: Path, destination: Path, directory: str) -> Path:
+    """Extract a verified source archive and return its one top-level folder.
+
+    The 'data' filter refuses absolute paths, links that leave the folder and device files.
+    """
+    destination.mkdir(parents=True, exist_ok=True)
+    try:
+        with tarfile.open(archive) as tar_file:
+            tar_file.extractall(destination, filter="data")
+    except (EOFError, tarfile.ReadError, gzip.BadGzipFile, zlib.error, lzma.LZMAError) as error:
+        raise SystemExit(f"{archive.name} is truncated or corrupt: {error}") from error
+    tree = destination / directory
+    if not (tree / "configure").is_file():
+        raise SystemExit(f"{archive.name} does not contain {directory}/configure")
+    return tree
+
+
+def macos_configure_options(name: str, prefix: Path) -> list[str]:
+    """The options to configure one source; nothing here comes from the user."""
+    if name == "lame":
+        return [
+            f"--prefix={prefix}",
+            "--disable-shared",
+            "--enable-static",
+            "--disable-frontend",
+            # Without it LAME 4.1 stops at 'libmpg123 not found': only the encoder is needed.
+            "--disable-decoder",
+        ]
+    if name == "opus":
+        return [
+            f"--prefix={prefix}",
+            "--disable-shared",
+            "--enable-static",
+            "--disable-doc",
+            "--disable-extra-programs",
+        ]
+    minimum = ".".join(str(part) for part in MACOS_MINIMUM_SYSTEM[:2])
+    return [
+        f"--prefix={prefix}",
+        "--pkg-config-flags=--static",
+        f"--extra-cflags=-I{prefix}/include -mmacosx-version-min={minimum}",
+        f"--extra-ldflags=-L{prefix}/lib -mmacosx-version-min={minimum}",
+        # LGPL only: the build must fail rather than turn on a GPL or nonfree part.
+        "--disable-gpl",
+        "--disable-nonfree",
+        "--disable-version3",
+        "--disable-autodetect",
+        "--enable-static",
+        "--disable-shared",
+        "--disable-ffplay",
+        "--disable-doc",
+        "--disable-debug",
+        "--enable-zlib",
+        "--enable-libmp3lame",
+        "--enable-libopus",
+        # HTTPS through the system. configure drops it silently when it cannot use it, so
+        # check_ffmpeg_features asks the finished program.
+        "--enable-securetransport",
+    ]
+
+
+def compile_ffmpeg(download_dir: Path, work_dir: Path, out_dir: Path) -> list[Path]:
+    """Compile LAME, Opus and FFmpeg from the verified sources; keep ffmpeg and ffprobe."""
+    if platform_label() != MACOS_LABEL:
+        raise SystemExit(f"compile-ffmpeg runs only on {MACOS_LABEL}, not on {sys.platform}")
+    sources = macos_sources()
+    # Nothing is extracted before every archive matches its pinned hash.
+    for source in sources:
+        verify_ffmpeg_archive(download_dir / source.pin.asset, source.pin.sha256)
+    missing = [tool for tool in ("make", "pkg-config") if shutil.which(tool) is None]
+    if missing:
+        raise SystemExit(
+            f"Compiling FFmpeg needs {', '.join(missing)} on PATH. make comes with the Xcode "
+            "command line tools; pkg-config does not and is installed apart "
+            "(for example 'brew install pkgconf')."
+        )
+    shutil.rmtree(work_dir, ignore_errors=True)
+    prefix = work_dir / "prefix"
+    environment = {
+        **os.environ,
+        "MACOSX_DEPLOYMENT_TARGET": ".".join(str(part) for part in MACOS_MINIMUM_SYSTEM[:2]),
+        "PKG_CONFIG_PATH": str(prefix / "lib" / "pkgconfig"),
+    }
+    jobs = str(os.cpu_count() or 2)
+    for source in sources:
+        tree = extract_source(download_dir / source.pin.asset, work_dir / "src", source.directory)
+        print(f"Compiling {source.directory}")
+        options = macos_configure_options(source.name, prefix)
+        for command in (
+            [str(tree / "configure"), *options],
+            ["make", "-j", jobs],
+            ["make", "install"],
+        ):
+            subprocess.run(command, check=True, cwd=tree, env=environment)
+
+    shutil.rmtree(out_dir, ignore_errors=True)
+    installed: list[Path] = []
+    for program in MACOS_FFMPEG_PROGRAMS:
+        target = out_dir / "bin" / program
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(prefix / "bin" / program, target)
+        target.chmod(0o755)
+        installed.append(target)
+    check_macos_ffmpeg(out_dir)
+    return installed
+
+
+def check_ffmpeg_license(version_output: str, license_output: str) -> None:
+    """Fail unless the program says it is LGPL and was configured without GPL or nonfree."""
+    configuration = next(
+        (
+            line.strip()
+            for line in version_output.splitlines()
+            if line.strip().startswith("configuration:")
+        ),
+        "",
+    )
+    if not configuration:
+        raise SystemExit("ffmpeg -version does not show its configuration")
+    forbidden = [
+        option
+        for option in ("--enable-gpl", "--enable-nonfree", "--enable-version3")
+        if option in configuration.split()
+    ]
+    if forbidden:
+        raise SystemExit(f"FFmpeg was configured with {', '.join(forbidden)}; only LGPL is allowed")
+    # The text breaks its lines anywhere, so compare it with the white space collapsed.
+    if "GNU Lesser General Public License" not in " ".join(license_output.split()):
+        raise SystemExit("FFmpeg does not report the GNU Lesser General Public License")
+
+
+def check_ffmpeg_features(protocols: str, encoders: str) -> None:
+    """The MP3 and Opus encoders, and HTTPS, which configure may have dropped silently."""
+    protocol_lines = {line.strip() for line in protocols.partition("Output:")[0].splitlines()}
+    missing = [name for name in ("https",) if name not in protocol_lines]
+    encoder_names = {line.split()[1] for line in encoders.splitlines() if len(line.split()) > 1}
+    missing += [name for name in ("libmp3lame", "libopus") if name not in encoder_names]
+    if missing:
+        raise SystemExit(f"The compiled FFmpeg lacks: {', '.join(missing)}")
+
+
+@dataclass(frozen=True)
+class MachO:
+    """What the header of a Mach-O program or library says."""
+
+    architecture: str
+    minimum_system: tuple[int, int, int] | None
+    libraries: tuple[str, ...]
+
+
+def read_macho(path: Path) -> MachO | None:
+    """Read a thin 64-bit little-endian Mach-O file; None when the file is something else."""
+    try:
+        with path.open("rb") as handle:
+            start = handle.read(8)
+            if start[:4] in MACHO_FAT_MAGICS and 1 <= int.from_bytes(start[4:], "big") < 20:
+                return MachO("universal", None, ())
+            if start[:4] != MACHO_MAGIC_64_LITTLE_ENDIAN:
+                return None
+            header = start + handle.read(24)
+            _, cpu_type, _, _, count, size, _, _ = struct.unpack("<8I", header)
+            commands = handle.read(size)
+    except (OSError, struct.error) as error:
+        raise SystemExit(f"Cannot read the Mach-O header of {path}: {error}") from error
+    if len(commands) != size:
+        raise SystemExit(f"{path} is a truncated Mach-O file")
+
+    minimum: tuple[int, int, int] | None = None
+    libraries: list[str] = []
+    offset = 0
+    for _ in range(count):
+        if offset + 8 > size:
+            raise SystemExit(f"{path} has a corrupt Mach-O header")
+        command, length = struct.unpack_from("<II", commands, offset)
+        if length < 8 or offset + length > size:
+            raise SystemExit(f"{path} has a corrupt Mach-O header")
+        encoded: int | None = None
+        if command == MACHO_LC_BUILD_VERSION:
+            platform_id, encoded = struct.unpack_from("<2I", commands, offset + 8)
+            if platform_id != MACHO_PLATFORM_MACOS:
+                encoded = None
+        elif command == MACHO_LC_VERSION_MIN_MACOSX:
+            (encoded,) = struct.unpack_from("<I", commands, offset + 8)
+        elif command in MACHO_DYLIB_COMMANDS:
+            (name_offset,) = struct.unpack_from("<I", commands, offset + 8)
+            name = commands[offset + name_offset : offset + length].split(b"\0", 1)[0]
+            libraries.append(name.decode("utf-8", errors="replace"))
+        if encoded is not None:
+            # xxxx.yy.zz in 16, 8 and 8 bits.
+            version = (encoded >> 16, (encoded >> 8) & 0xFF, encoded & 0xFF)
+            minimum = version if minimum is None else max(minimum, version)
+        offset += length
+    return MachO(MACHO_CPU_TYPES.get(cpu_type, f"cpu {cpu_type:#x}"), minimum, tuple(libraries))
+
+
+def macho_problems(path: Path, macho: MachO, *, system_libraries_only: bool) -> list[str]:
+    """Why a Mach-O file does not fit macOS arm64 12 or later (FR-001, FR-006)."""
+    problems: list[str] = []
+    if macho.architecture != "arm64":
+        problems.append(f"{path}: architecture {macho.architecture}, expected arm64")
+    elif macho.minimum_system is None:
+        # A file that does not say which macOS it needs cannot be shown to run on macOS 12.
+        problems.append(f"{path}: does not declare a minimum macOS version")
+    if macho.minimum_system is not None and macho.minimum_system > MACOS_MINIMUM_SYSTEM:
+        needed = ".".join(str(part) for part in macho.minimum_system)
+        problems.append(f"{path}: needs macOS {needed}, newer than 12.0")
+    if system_libraries_only:
+        problems += [
+            f"{path}: links to {library}, outside /usr/lib and /System/Library"
+            for library in macho.libraries
+            if not library.startswith(MACOS_SYSTEM_PREFIXES)
+        ]
+    return problems
+
+
+def check_macho_files(root: Path, strict_programs: set[Path]) -> int:
+    """Check every Mach-O file below root; the strict programs may link to the system only."""
+    problems: list[str] = []
+    checked = 0
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        macho = read_macho(path)
+        if macho is None:
+            continue
+        checked += 1
+        problems += macho_problems(
+            path.relative_to(root), macho, system_libraries_only=path in strict_programs
+        )
+    if checked == 0:
+        raise SystemExit(f"No Mach-O file found below {root}")
+    if problems:
+        details = "\n  ".join(problems)
+        raise SystemExit(f"Files that do not fit macOS arm64 12:\n  {details}")
+    print(f"Mach-O check: {checked} files are arm64 and need at most macOS 12: OK")
+    return checked
+
+
+def run_ffmpeg_program(program: Path, *arguments: str) -> str:
+    result = subprocess.run(
+        [str(program), *arguments],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        stdin=subprocess.DEVNULL,
+        timeout=SMOKE_TIMEOUT_SECONDS,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit(f"{program.name} {' '.join(arguments)} failed: {result.stderr.strip()}")
+    return result.stdout + result.stderr
+
+
+def check_macos_ffmpeg(directory: Path) -> None:
+    """The compiled programs: LGPL, with MP3, Opus and HTTPS, arm64, system libraries only."""
+    programs = {directory / "bin" / name for name in MACOS_FFMPEG_PROGRAMS}
+    for program in sorted(programs):
+        if not program.is_file():
+            raise SystemExit(f"{program} was not produced")
+    check_macho_files(directory, programs)
+    ffmpeg = directory / "bin" / "ffmpeg"
+    check_ffmpeg_license(
+        run_ffmpeg_program(ffmpeg, "-version"), run_ffmpeg_program(ffmpeg, "-hide_banner", "-L")
+    )
+    check_ffmpeg_features(
+        run_ffmpeg_program(ffmpeg, "-hide_banner", "-protocols"),
+        run_ffmpeg_program(ffmpeg, "-hide_banner", "-encoders"),
+    )
+    print("FFmpeg for macOS: LGPL, MP3, Opus and HTTPS present: OK")
+
+
+def macos_bundle_spec(spec: str, version: str) -> str:
+    """Give the generated spec's BUNDLE its version and Info.plist entries.
+
+    They are set here, before signing: editing Info.plist afterwards breaks the signature.
+    """
+    head, marker, tail = spec.partition("app = BUNDLE(")
+    closing = tail.find("\n)")
+    if not marker or closing < 0 or "BUNDLE(" in tail:
+        raise SystemExit("Unexpected PyInstaller spec layout: no single BUNDLE")
+    info = {
+        "CFBundleVersion": version,
+        "LSMinimumSystemVersion": ".".join(str(part) for part in MACOS_MINIMUM_SYSTEM[:2]),
+        "NSHighResolutionCapable": True,
+    }
+    extra = f"\n    version={version!r},\n    info_plist={info!r},"
+    return head + marker + tail[:closing] + extra + tail[closing:]
+
+
+def check_macos_bundle(app: Path, expected: Iterable[str]) -> None:
+    """Require every bundled program, the solver scripts and Tk inside the application."""
+    contents = app / "Contents"
+    frameworks = contents / "Frameworks"
+    resources = contents / "Resources"
+    missing = [
+        name
+        for name in expected
+        if not (frameworks / name).is_file() or not os.access(frameworks / name, os.X_OK)
+    ]
+    if missing:
+        raise SystemExit(f"Programs missing from the application: {', '.join(missing)}")
+    names = [
+        path.relative_to(frameworks).as_posix() for path in frameworks.rglob("*") if path.is_file()
+    ]
+
+    def present(name: str) -> bool:
+        return any((folder / name).is_file() for folder in (frameworks, resources))
+
+    check_solver_scripts(name for name in SOLVER_SCRIPTS if present(name))
+    check_tk_bundle(
+        names, [name for name in ("_tcl_data/init.tcl", "_tk_data/tk.tcl") if present(name)]
+    )
+    count = len(list(expected))
+    print(f"Bundled files: {count} programs, solver scripts and Tcl/Tk in {app.name}: OK")
+
+
+def check_macos_signature(app: Path) -> None:
+    """The ad-hoc signature must verify, even though nobody vouches for it (ADR 008)."""
+    result = subprocess.run(
+        ["codesign", "--verify", "--deep", "--strict", str(app)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit(f"codesign --verify failed for {app}: {result.stderr.strip()}")
+    print(f"codesign --verify --deep --strict {app.name}: OK")
+
+
+def check_macos_app(app: Path) -> None:
+    """The checks of F005 FR-009 that only make sense on the finished application."""
+    if not (app / "Contents" / "MacOS" / "dubilant").is_file():
+        raise SystemExit(f"{app} is not a dubilant application")
+    check_macos_signature(app)
+    strict = {
+        app / "Contents" / "Frameworks" / "ffmpeg" / "bin" / name for name in MACOS_FFMPEG_PROGRAMS
+    }
+    check_macho_files(app, strict)
+
+
+def build_macos_app(dist_dir: Path, work_dir: Path, secretstorage: str, ffmpeg_dir: Path) -> Path:
+    """Build dubilant.app (one folder, windowed) with the FFmpeg compiled by compile-ffmpeg."""
+    programs = [ffmpeg_dir / "bin" / name for name in MACOS_FFMPEG_PROGRAMS]
+    missing = [program for program in programs if not program.is_file()]
+    if missing:
+        raise SystemExit(f"{missing[0]} not found; run 'packaging/build.py compile-ffmpeg' first")
+    check_macos_ffmpeg(ffmpeg_dir)
+    deno = find_deno()
+    spec_command = [
+        sys.executable,
+        "-m",
+        "PyInstaller.utils.cliutils.makespec",
+        "--onedir",
+        "--windowed",
+        "--name",
+        "dubilant",
+        "--osx-bundle-identifier",
+        MACOS_BUNDLE_IDENTIFIER,
+        "--target-architecture",
+        "arm64",
+        "--copy-metadata",
+        "dubilant",
+        *(
+            option
+            for program in programs
+            for option in ("--add-binary", f"{program}{os.pathsep}ffmpeg/bin")
+        ),
+        "--add-binary",
+        f"{deno}{os.pathsep}deno",
+        "--specpath",
+        str(work_dir),
+        str(ENTRY_SCRIPT),
+    ]
+    subprocess.run(spec_command, check=True, cwd=ROOT)
+    spec = work_dir / "dubilant.spec"
+    spec.write_text(macos_bundle_spec(spec.read_text(encoding="utf-8"), project_version()))
+    # PyInstaller only warns when it cannot sign or verify; here either one stops the build.
+    environment = {
+        **os.environ,
+        "PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR": "1",
+        "PYINSTALLER_VERIFY_BUNDLE_SIGNATURE": "1",
+    }
+    command = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--noconfirm",
+        "--clean",
+        "--distpath",
+        str(dist_dir),
+        "--workpath",
+        str(work_dir),
+        str(spec),
+    ]
+    subprocess.run(command, check=True, cwd=ROOT, env=environment)
+
+    app = dist_dir / MACOS_APP
+    if not app.is_dir():
+        raise SystemExit(f"PyInstaller did not produce {app}")
+    # The folder that PyInstaller leaves next to the application is not part of it.
+    shutil.rmtree(dist_dir / "dubilant", ignore_errors=True)
+    check_secretstorage(work_dir, secretstorage)
+    check_macos_bundle(app, ["ffmpeg/bin/ffmpeg", "ffmpeg/bin/ffprobe", f"deno/{deno.name}"])
+    check_macos_app(app)
+    return app
+
+
+def run_ditto(*arguments: str | Path) -> None:
+    subprocess.run(["ditto", *map(str, arguments)], check=True)
+
+
+def package_macos(app: Path, out_dir: Path) -> Path:
+    """One zip with a folder that holds the application and the license files.
+
+    ditto keeps the symbolic links and permissions that Python's zipfile would lose.
+    """
+    stem = f"dubilant-{project_version()}-{MACOS_LABEL}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    archive = out_dir / f"{stem}.zip"
+    archive.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as temporary:
+        folder = Path(temporary) / stem
+        folder.mkdir()
+        run_ditto(app, folder / MACOS_APP)
+        files = (
+            (ROOT / "LICENSE", "LICENSE"),
+            (ROOT / "README.md", "README.md"),
+            *(
+                (ROOT / "packaging" / source, name)
+                for source, name in (*NOTICE_FILES, *MACOS_NOTICE_FILES)
+            ),
+        )
+        for source, name in files:
+            target = folder / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+            target.chmod(0o644)
+        run_ditto("-c", "-k", "--keepParent", folder, archive)
+    print(f"Created {archive}")
+    return archive
+
+
+def smoke_macos(path: Path) -> None:
+    """Smoke-test the application, taken out of the final zip when given the zip."""
+    if path.suffix != ".zip":
+        check_macos_app(path)
+        smoke(path / "Contents" / "MacOS" / "dubilant")
+        return
+    with tempfile.TemporaryDirectory() as temporary:
+        run_ditto("-x", "-k", path, temporary)
+        apps = sorted(Path(temporary).glob(f"*/{MACOS_APP}"))
+        if len(apps) != 1:
+            raise SystemExit(f"{path.name} must hold exactly one folder with {MACOS_APP}")
+        check_macos_app(apps[0])
+        smoke(apps[0] / "Contents" / "MacOS" / "dubilant")
+
+
+def package_ffmpeg_source(download_dir: Path, out_dir: Path) -> Path:
+    """The corresponding source of the compiled programs, for the release (LGPL)."""
+    sources = macos_sources()
+    for source in sources:
+        verify_ffmpeg_archive(download_dir / source.pin.asset, source.pin.sha256)
+    stem = f"dubilant-{project_version()}-macos-ffmpeg-source"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    archive = out_dir / f"{stem}.tar"
+    members = [
+        *((download_dir / source.pin.asset, source.pin.asset) for source in sources),
+        (ROOT / "packaging" / "build.py", "packaging/build.py"),
+        (ROOT / "packaging" / "ffmpeg.toml", "packaging/ffmpeg.toml"),
+    ]
+    with tarfile.open(archive, "w") as tar_file:
+        for source_path, name in members:
+            info = tar_file.gettarinfo(str(source_path), arcname=f"{stem}/{name}")
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            info.mode = 0o644
+            with source_path.open("rb") as handle:
+                tar_file.addfile(info, handle)
+        text = MACOS_SOURCE_ARCHIVE_BUILD_TEXT.encode("utf-8")
+        info = tarfile.TarInfo(f"{stem}/BUILD.txt")
+        info.size = len(text)
+        info.mode = 0o644
+        tar_file.addfile(info, io.BytesIO(text))
+    print(f"Created {archive}")
+    return archive
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
 
     fetch_parser = commands.add_parser(
-        "fetch-ffmpeg", help="Download and verify the pinned FFmpeg archive (uses the network)"
+        "fetch-ffmpeg",
+        help="Download and verify the pinned FFmpeg archive, or on macOS its sources "
+        "(uses the network)",
     )
     fetch_parser.add_argument("--download-dir", type=Path, default=FFMPEG_DOWNLOAD_DIR)
 
-    build_parser = commands.add_parser("build", help="Build the onefile executable")
+    compile_parser = commands.add_parser(
+        "compile-ffmpeg", help="macOS: compile LAME, Opus and FFmpeg from the fetched sources"
+    )
+    compile_parser.add_argument("--download-dir", type=Path, default=FFMPEG_DOWNLOAD_DIR)
+    compile_parser.add_argument("--work-dir", type=Path, default=ROOT / "build" / "ffmpeg-source")
+    compile_parser.add_argument("--out-dir", type=Path, default=MACOS_FFMPEG_DIR)
+
+    source_parser = commands.add_parser(
+        "package-ffmpeg-source", help="macOS: archive the sources of the compiled programs"
+    )
+    source_parser.add_argument("--download-dir", type=Path, default=FFMPEG_DOWNLOAD_DIR)
+    source_parser.add_argument("--out-dir", type=Path, default=ROOT / "release")
+
+    build_parser = commands.add_parser(
+        "build", help="Build the onefile executable (on macOS, dubilant.app)"
+    )
+    build_parser.add_argument("--macos-ffmpeg-dir", type=Path, default=MACOS_FFMPEG_DIR)
     build_parser.add_argument("--ffmpeg-download-dir", type=Path, default=FFMPEG_DOWNLOAD_DIR)
     build_parser.add_argument("--dist-dir", type=Path, default=ROOT / "dist")
     build_parser.add_argument("--work-dir", type=Path, default=ROOT / "build")
@@ -719,7 +1307,9 @@ def main() -> None:
     )
 
     smoke_parser = commands.add_parser("smoke", help="Run offline checks against an executable")
-    smoke_parser.add_argument("executable", type=Path)
+    smoke_parser.add_argument(
+        "executable", type=Path, help="On macOS, dubilant.app or the final .zip"
+    )
 
     glibc_parser = commands.add_parser(
         "glibc", help="Check the Linux executable and bundled libraries against a glibc ceiling"
@@ -729,12 +1319,30 @@ def main() -> None:
     glibc_parser.add_argument("--max", default="2.35", dest="maximum")
 
     package_parser = commands.add_parser("package", help="Create the release archive")
-    package_parser.add_argument("executable", type=Path)
+    package_parser.add_argument("executable", type=Path, help="On macOS, dubilant.app")
     package_parser.add_argument("--out-dir", type=Path, default=ROOT / "release")
 
     arguments = parser.parse_args()
-    if arguments.command == "fetch-ffmpeg":
+    on_macos = platform_label() == MACOS_LABEL if arguments.command != "glibc" else False
+    if arguments.command == "fetch-ffmpeg" and on_macos:
+        fetch_macos_sources(arguments.download_dir.resolve())
+    elif arguments.command == "fetch-ffmpeg":
         fetch_ffmpeg(arguments.download_dir.resolve(), ffmpeg_pin(platform_label()))
+    elif arguments.command == "compile-ffmpeg":
+        compile_ffmpeg(
+            arguments.download_dir.resolve(),
+            arguments.work_dir.resolve(),
+            arguments.out_dir.resolve(),
+        )
+    elif arguments.command == "package-ffmpeg-source":
+        package_ffmpeg_source(arguments.download_dir.resolve(), arguments.out_dir.resolve())
+    elif arguments.command == "build" and on_macos:
+        build_macos_app(
+            arguments.dist_dir.resolve(),
+            arguments.work_dir.resolve(),
+            arguments.secretstorage,
+            arguments.macos_ffmpeg_dir.resolve(),
+        )
     elif arguments.command == "build":
         build(
             arguments.dist_dir.resolve(),
@@ -742,6 +1350,8 @@ def main() -> None:
             arguments.secretstorage,
             arguments.ffmpeg_download_dir.resolve(),
         )
+    elif arguments.command == "smoke" and on_macos:
+        smoke_macos(arguments.executable.resolve())
     elif arguments.command == "smoke":
         smoke(arguments.executable.resolve())
     elif arguments.command == "glibc":

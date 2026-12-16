@@ -1,6 +1,6 @@
 # ADR 006 — Bundle Deno and the YouTube Solver Scripts Inside the Standalone Binaries
 
-**Status:** Accepted
+**Status:** Accepted. Also applies to macOS; the Deno of the macOS application comes from the locked wheel (see [ADR 008](008-macos-binary.md)).
 **Date:** 2026-12-12
 **Supersedes:** one constraint of ADR 005: "Under `src/`, only FFmpeg discovery may look at whether the program is frozen". The rest of ADR 005 stays in force.
 
