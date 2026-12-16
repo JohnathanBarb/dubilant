@@ -129,6 +129,30 @@ uv run pyrefly check
 uv run pytest
 ```
 
+### Atalhos com Just
+
+O [Just](https://just.systems/) vem como dependência de desenvolvimento, então o `uv sync --locked` já o instala (se você tiver o `just` no sistema, pode usá-lo direto). Os comandos ficam no `Justfile`:
+
+```bash
+uv run just          # lista os comandos
+uv run just check    # ruff, formatação, pyrefly e pytest
+```
+
+| Comando | O que faz |
+| --- | --- |
+| `just setup` | instala as dependências travadas |
+| `just gui` | abre a janela |
+| `just run --help` | roda o programa no terminal (não no Windows; lá use `uv run dubilant`) |
+| `just test [args]` | roda o pytest; os argumentos vão para ele |
+| `just lint`, `just format-check`, `just typecheck` | cada verificação separada |
+| `just format`, `just fix` | formata e aplica as correções do Ruff |
+| `just check` | todas as verificações acima |
+| `just binary`, `just package`, `just glibc` | gera, empacota e confere o binário (Linux e Windows; `glibc` só no Linux) |
+
+Se o `just gui` disser que o Python não tem Tkinter, instale-o (no Fedora: `sudo dnf install python3-tkinter`) ou, sem instalar nada no sistema, deixe o uv usar o próprio Python dele, que já vem com Tkinter: `uv run --managed-python dubilant gui`. Esse segundo comando recria o `.venv` com o Python do uv.
+
+No Windows os comandos rodam no PowerShell. `just binary` precisa de uma tela; num Linux sem ela, use `xvfb-run -a just binary`.
+
 ### Gerar o binário localmente
 
 O PyInstaller fica no grupo de dependências `build`, que o `uv sync` padrão não instala:
