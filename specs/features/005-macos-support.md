@@ -97,7 +97,7 @@ Browser detection already has a macOS branch. It looks only in `/Applications`, 
 
 | File | Change |
 |---|---|
-| `checks.yml` | Add `macos-26` to the test matrix, with `DUBILANT_REQUIRE_GUI_TESTS=1` and no Xvfb |
+| `checks.yml` | Add macOS tests on `macos-26`, with `DUBILANT_REQUIRE_GUI_TESTS=1` and no Xvfb, and a fallback to `macos-15` when `macos-26` never starts |
 | `build-binaries.yml` | Add `macos-15`, the FFmpeg compilation and `secretstorage: forbidden`; expect the new archives |
 | `release.yml` | Check and publish the macOS and FFmpeg source archives; mention macOS in the notes |
 | `packaging/build.py` | New label, `.app` build, bundle checks, smoke test and `ditto` package. Skip the glibc check |
@@ -105,6 +105,8 @@ Browser detection already has a macOS branch. It looks only in `/Applications`, 
 | `Justfile` | macOS variants of `setup-build`, `binary` and `package` |
 
 Testing on `macos-26` and building on `macos-15` covers two system versions without an extra job.
+
+**Fallback (requested by the owner after two CI runs where GitHub had no free `macos-26` machine).** GitHub Actions has no native runner fallback, so `checks.yml` has three jobs: `Tests (macos-26)` (`continue-on-error`, writes `started` as its first step and `passed` as its last), `Tests (macos-15, fallback)` (runs only if `macos-26` never started) and `Tests (macOS)`, the one result other jobs read. A real test failure on `macos-26` does **not** fall back: it fails `Tests (macOS)`. The fallback begins only after `macos-26` gives up waiting for a machine, so it adds that wait (about 15 minutes in the failed runs). Both labels are arm64; Intel labels are never used.
 
 ### FR-009: Smoke test on macOS
 
@@ -136,7 +138,7 @@ The existing checks of F003 FR-007 (version, help, FFmpeg, Deno and window self-
 
 Each task is small and keeps Windows and Linux green.
 
-1. **Tests on macOS.** Add `macos-26` to `checks.yml`; fix tests that assume another system.
+1. **Tests on macOS.** Add `macos-26` to `checks.yml`, with the `macos-15` fallback; fix tests that assume another system.
    *Accept:* all tests pass on three systems, and no window test is skipped on macOS.
 2. **Window adjustments** (FR-005), with tests.
    *Accept:* on macOS, the Quit command calls `close()` and asks for confirmation during a download; Control-click opens the link menu; nothing changes on the other systems.
@@ -201,7 +203,7 @@ The owner approved this feature, ADR 008 and the changes of §9 in writing on 20
 
 ## 11. Implementation Status
 
-Tasks 1 to 7 are implemented in the repository and checked on Linux (tests, lint, types, workflow syntax). Everything that runs only on macOS (CI jobs on `macos-26` and `macos-15`, the FFmpeg compilation, the `.app` build, signing, `ditto`, the smoke test) is **not verified yet**: the first CI run decides it. Task 8 belongs to a person with a Mac.
+Tasks 1 to 7 are implemented in the repository and checked on Linux (tests, lint, types, workflow syntax). Everything that runs only on macOS (CI jobs on `macos-26` and `macos-15`, including the fallback between them and how GitHub reports a `continue-on-error` job that was never acquired, the FFmpeg compilation, the `.app` build, signing, `ditto`, the smoke test) is **not verified yet**: the first CI run decides it. Task 8 belongs to a person with a Mac.
 
 ### Manual checklist on a Mac (task 8)
 

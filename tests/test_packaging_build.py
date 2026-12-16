@@ -833,10 +833,11 @@ def test_ci_runs_the_window_tests_on_a_display_instead_of_skipping_them() -> Non
     checks = (ROOT / ".github" / "workflows" / "checks.yml").read_text(encoding="utf-8")
     binaries = (ROOT / ".github" / "workflows" / "build-binaries.yml").read_text(encoding="utf-8")
 
-    # Linux (virtual display), Windows, and macOS (the system display; no Xvfb there).
-    assert checks.count('DUBILANT_REQUIRE_GUI_TESTS: "1"') == 3
+    # Linux (virtual display), Windows, and macOS twice: macos-26 and its macos-15 fallback
+    # (the system display; no Xvfb there).
+    assert checks.count('DUBILANT_REQUIRE_GUI_TESTS: "1"') == 4
     assert "xvfb-run -a uv run pytest" in checks
-    macos_step = checks.split("Run tests (macOS)", 1)[1].split("- name:", 1)[0]
-    assert "xvfb" not in macos_step and "runner.os == 'macOS'" in macos_step
+    for macos_step in checks.split("Run tests (macOS)")[1:]:
+        assert "xvfb" not in macos_step.split("- name:", 1)[0]
     assert "xvfb-run -a" in binaries
     assert binaries.index("xvfb-run -a") < binaries.index("build.py smoke")
