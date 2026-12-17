@@ -38,12 +38,14 @@ import os
 import platform
 import re
 import shutil
+import ssl
 import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import tomllib
+import urllib.error
 import urllib.request
 import zipfile
 import zlib
@@ -200,6 +202,51 @@ def verify_ffmpeg_archive(archive: Path, sha256: str) -> None:
         raise SystemExit(f"SHA256 mismatch for {archive.name}: expected {sha256}, got {actual}")
 
 
+def download_with_system_curl(url: str, destination: Path) -> None:
+    """Download over HTTPS with the system curl, which still verifies the certificate.
+
+    Used only when Python itself cannot verify one (its trust store is not the system's).
+    The URL comes from the pinned file; it is passed as one argument, never through a shell.
+    """
+    curl = shutil.which("curl")
+    if curl is None:
+        raise OSError("curl is not installed")
+    command = [
+        curl,
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        "600",
+        "--output",
+        str(destination),
+        url,
+    ]
+    try:
+        subprocess.run(command, check=True)
+    except subprocess.CalledProcessError as error:
+        raise OSError(f"curl failed with exit code {error.returncode}") from error
+
+
+def download_file(url: str, destination: Path) -> None:
+    """Download a file; if Python cannot verify the certificate, ask the system curl."""
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response:
+            with destination.open("wb") as handle:
+                shutil.copyfileobj(response, handle)
+    except urllib.error.URLError as error:
+        if not isinstance(error.reason, ssl.SSLCertVerificationError):
+            raise
+        print(f"Python could not verify the certificate of {url}: {error.reason}")
+        print("Trying the system curl, which uses the operating system's trust store.")
+        download_with_system_curl(url, destination)
+
+
 def fetch_ffmpeg(download_dir: Path, pin: FfmpegPin) -> Path:
     """Download the pinned archive, keeping it only when its SHA256 matches."""
     download_dir.mkdir(parents=True, exist_ok=True)
@@ -217,9 +264,7 @@ def fetch_ffmpeg(download_dir: Path, pin: FfmpegPin) -> Path:
 
     for attempt in range(1, FFMPEG_DOWNLOAD_ATTEMPTS + 1):
         try:
-            with urllib.request.urlopen(pin.url, timeout=60) as response:
-                with partial.open("wb") as handle:
-                    shutil.copyfileobj(response, handle)
+            download_file(pin.url, partial)
             verify_ffmpeg_archive(partial, pin.sha256)
         except (OSError, SystemExit) as error:
             partial.unlink(missing_ok=True)

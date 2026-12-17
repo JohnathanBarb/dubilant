@@ -5,10 +5,12 @@ import importlib.util
 import io
 import os
 import runpy
+import ssl
 import subprocess
 import sys
 import tarfile
 import tomllib
+import urllib.error
 import zipfile
 from pathlib import Path
 from types import ModuleType
@@ -243,6 +245,82 @@ def test_fetch_ffmpeg_replaces_a_bad_cache_and_then_reuses_it(
     assert build.fetch_ffmpeg(tmp_path, pin).read_bytes() == b"good"
     assert build.fetch_ffmpeg(tmp_path, pin).read_bytes() == b"good"
     assert len(attempts) == 1
+
+
+def certificate_error() -> urllib.error.URLError:
+    return urllib.error.URLError(
+        ssl.SSLCertVerificationError("unable to get local issuer certificate")
+    )
+
+
+def test_fetch_ffmpeg_asks_the_system_curl_only_when_python_cannot_verify_a_certificate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commands: list[list[str]] = []
+
+    def failing_urlopen(url: str, timeout: int) -> io.BytesIO:
+        raise certificate_error()
+
+    def fake_run(command: list[str], check: bool) -> None:
+        commands.append(command)
+        Path(command[command.index("--output") + 1]).write_bytes(b"good")
+
+    monkeypatch.setattr(build.urllib.request, "urlopen", failing_urlopen)
+    monkeypatch.setattr(build.shutil, "which", lambda name: "/usr/bin/curl")
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+    url = "https://example.invalid/a.zip"
+    pin = build.FfmpegPin(url, "a.zip", hashlib.sha256(b"good").hexdigest())
+
+    assert build.fetch_ffmpeg(tmp_path, pin).read_bytes() == b"good"
+
+    assert len(commands) == 1
+    command = commands[0]
+    assert command[0] == "/usr/bin/curl" and command[-1] == url
+    # The certificate is still verified, only HTTPS is allowed, and the hash is still checked.
+    assert "--insecure" not in command and "-k" not in command
+    assert command[command.index("--proto") + 1] == "=https"
+    assert command[command.index("--proto-redir") + 1] == "=https"
+
+
+def test_fetch_ffmpeg_keeps_rejecting_a_wrong_hash_from_the_system_curl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing_urlopen(url: str, timeout: int) -> io.BytesIO:
+        raise certificate_error()
+
+    def fake_run(command: list[str], check: bool) -> None:
+        Path(command[command.index("--output") + 1]).write_bytes(b"not the pinned archive")
+
+    monkeypatch.setattr(build.urllib.request, "urlopen", failing_urlopen)
+    monkeypatch.setattr(build.shutil, "which", lambda name: "/usr/bin/curl")
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+    pin = build.FfmpegPin("https://example.invalid/a.zip", "a.zip", "0" * 64)
+
+    with pytest.raises(SystemExit, match="Could not download"):
+        build.fetch_ffmpeg(tmp_path, pin)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_fetch_ffmpeg_does_not_use_curl_for_other_network_errors_or_without_curl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    errors = [urllib.error.URLError("connection refused"), certificate_error()]
+    calls: list[list[str]] = []
+
+    def failing_urlopen(url: str, timeout: int) -> io.BytesIO:
+        raise errors.pop(0) if errors else urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(build.urllib.request, "urlopen", failing_urlopen)
+    monkeypatch.setattr(build.shutil, "which", lambda name: None)
+    monkeypatch.setattr(build.subprocess, "run", lambda command, check: calls.append(command))
+    pin = build.FfmpegPin("https://example.invalid/a.zip", "a.zip", "0" * 64)
+
+    with pytest.raises(SystemExit, match="Could not download"):
+        build.fetch_ffmpeg(tmp_path, pin)
+
+    assert calls == []
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_bundle_check_requires_every_file_and_no_duplicated_library() -> None:

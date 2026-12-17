@@ -76,6 +76,7 @@ The README must never suggest turning Gatekeeper off. The exact warning text mus
 ### FR-006: FFmpeg and Deno
 
 - FFmpeg, LAME and Opus are compiled in the build job from the sources pinned in ADR 008. Their hashes are checked before extraction.
+- The download keeps certificate checking on. If Python cannot verify a certificate (the Opus download redirects to `ftp.osuosl.org`, which failed this way on the `macos-15` runner), the system `curl` downloads it with the operating system's trust store, and the pinned SHA256 still decides whether the file is kept.
 - The build fails if `ffmpeg` or `ffprobe` is GPL or nonfree, or links to anything outside `/usr/lib` and `/System/Library`.
 - Deno comes from the wheel locked in `uv.lock`.
 - `THIRD_PARTY_NOTICES.md` describes the macOS builds separately, with the LAME and Opus licenses. A test keeps the table equal to the pins.
